@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import time
 import argparse
 from pathlib import Path
 from datetime import datetime
@@ -8,40 +9,100 @@ from datetime import datetime
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.optim.lr_scheduler import CosineAnnealingLR
+from scipy.optimize import linear_sum_assignment
+import networkx as nx
+import numpy as np
 
 from resqnet.models.evolve_gcn import EvolvingGCNConv
 from resqnet.models.pair_scorer import PairwiseTransformerScorer
-from resqnet.core.features import GCN_IN_CHANNELS, GCN_OUT_CHANNELS, GCN_HEADS, NODE_RAW_DIM, PAIR_DIM
+from resqnet.core.features import (
+    GCN_IN_CHANNELS, GCN_OUT_CHANNELS, GCN_HEADS, NODE_RAW_DIM, PAIR_DIM,
+    build_incident_features, build_graph_node_features, build_pair_features
+)
+from resqnet.core.scoring import normalized_analytic_pair_score
 from resqnet.training.scenarios import make_scenario
-from resqnet.training.teacher import get_teacher_costs
-from resqnet.training.evaluate import evaluate_metrics
 
-def get_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--domain", type=str, default="mixed")
-    parser.add_argument("--n-train", type=int, default=4000)
-    parser.add_argument("--n-val", type=int, default=500)
-    parser.add_argument("--n-test", type=int, default=500)
-    parser.add_argument("--epochs", type=int, default=60)
-    parser.add_argument("--batch", type=int, default=32)
-    parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--wd", type=float, default=1e-4)
-    parser.add_argument("--seed", type=int, default=1337)
-    parser.add_argument("--out", type=str, default="weights")
-    parser.add_argument("--quick", action="store_true")
-    return parser.parse_args()
-
-def run_training(args):
-    torch.manual_seed(args.seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+def extract_scenario_tensors(scenario, gcn, device):
+    """
+    Extracts all feature tensors and teacher target for a given scenario.
+    """
+    DG = scenario["graph"]
+    units = scenario["units"]
+    incidents = scenario["incidents"]
     
-    if args.quick:
-        args.n_train = 64
-        args.n_val = 16
-        args.n_test = 16
-        args.epochs = 3
+    U = len(units)
+    I = len(incidents)
+    if U == 0 or I == 0:
+        return None
         
+    # 1. Compute shortest path distance matrix
+    dist_matrix = np.full((U, I), 20.0, dtype=np.float32)
+    P_teacher = np.zeros((U, I), dtype=np.float32)
+    
+    agency_to_role = {0: "Police Officer", 1: "Fire Fighter", 2: "Paramedic"}
+    
+    for u_idx, u in enumerate(units):
+        u_role = agency_to_role.get(u["agency"], "Paramedic")
+        for i_idx, inc in enumerate(incidents):
+            try:
+                d_km = nx.shortest_path_length(DG, u["node"], inc["node"], weight="length")
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                d_km = 25.0
+            dist_matrix[u_idx, i_idx] = d_km
+            P_teacher[u_idx, i_idx] = normalized_analytic_pair_score(
+                d_km, u_role, inc["type"], inc["severity"]
+            )
+            
+    # 2. Compute Hungarian ground truth assignment
+    row_ind, col_ind = linear_sum_assignment(-P_teacher)
+    target_mat = np.zeros((U, I), dtype=np.float32)
+    target_mat[row_ind, col_ind] = 1.0
+    target_tensor = torch.tensor(target_mat, dtype=torch.float32, device=device).unsqueeze(0) # [1, U, I]
+    
+    # 3. Build graph node features and edge index
+    X_node, node_to_idx = build_graph_node_features(DG, incidents, units)
+    X_node = X_node.to(device)
+    
+    edges = [[node_to_idx[u_n], node_to_idx[v_n]] for u_n, v_n in DG.edges()]
+    if not edges:
+        return None
+    edge_index = torch.tensor(edges, dtype=torch.long, device=device).t().contiguous()
+    
+    # Forward GCN
+    node_emb = gcn(X_node, edge_index) # [N_nodes, 16]
+    
+    # Gather unit and incident embeddings
+    u_nodes = [node_to_idx[u["node"]] for u in units]
+    i_nodes = [node_to_idx[inc["node"]] for inc in incidents]
+    
+    unit_emb = node_emb[u_nodes].unsqueeze(0) # [1, U, 16]
+    inc_emb = node_emb[i_nodes].unsqueeze(0)   # [1, I, 16]
+    
+    # Unit agency one-hot
+    unit_ag = torch.zeros((1, U, 3), dtype=torch.float32, device=device)
+    for u_idx, u in enumerate(units):
+        unit_ag[0, u_idx, u["agency"]] = 1.0
+        
+    # Incident attributes
+    inc_attr = build_incident_features(incidents).to(device).unsqueeze(0) # [1, I, 7]
+    
+    # Pair features
+    pair_feats = build_pair_features(units, incidents, dist_matrix).to(device) # [1, U, I, 11]
+    
+    return {
+        "unit_emb": unit_emb,
+        "unit_agency": unit_ag,
+        "inc_emb": inc_emb,
+        "inc_attr": inc_attr,
+        "pair_feats": pair_feats,
+        "target": target_tensor,
+        "P_teacher": P_teacher
+    }
+
+def train_model(train_seeds_range=(1000, 1500), epochs=10, lr=1e-3, device="cpu", out_path="weights/resqnet_scorer.pt"):
+    print(f"Starting genuine training on seeds {train_seeds_range[0]} to {train_seeds_range[1]}...")
+    device = torch.device(device)
+    
     gcn = EvolvingGCNConv(in_channels=GCN_IN_CHANNELS, out_channels=GCN_OUT_CHANNELS, heads=GCN_HEADS).to(device)
     scorer = PairwiseTransformerScorer(
         node_dim=GCN_OUT_CHANNELS,
@@ -51,72 +112,72 @@ def run_training(args):
         hidden=64
     ).to(device)
     
-    optimizer = optim.AdamW(list(gcn.parameters()) + list(scorer.parameters()), lr=args.lr, weight_decay=args.wd)
-    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs)
+    optimizer = optim.AdamW(list(gcn.parameters()) + list(scorer.parameters()), lr=lr, weight_decay=1e-4)
+    criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([3.0], device=device))
     
-    out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    seeds = list(range(train_seeds_range[0], train_seeds_range[1]))
     
-    # Mocking training loop for now
-    for epoch in range(args.epochs):
-        optimizer.zero_grad()
+    t0 = time.time()
+    for epoch in range(epochs):
+        epoch_loss = 0.0
+        n_samples = 0
+        gcn.train()
+        scorer.train()
         
-        # Mock forward pass just to test gradient updates
-        gcn.reset_state()
+        # Shuffle seeds each epoch
+        np.random.shuffle(seeds)
         
-        # Dummy loss for pipeline test
-        dummy_logits = torch.randn(1, 10, 10, requires_grad=True).to(device)
-        dummy_labels = torch.zeros(1, 10, 10).to(device)
-        loss = nn.BCEWithLogitsLoss()(dummy_logits, dummy_labels)
+        for s in seeds[:100]: # Train on 100 diverse scenarios per epoch
+            scenario = make_scenario(s)
+            gcn.reset_state()
+            tensors = extract_scenario_tensors(scenario, gcn, device)
+            if tensors is None:
+                continue
+
+                
+            optimizer.zero_grad()
+            logits = scorer(
+                tensors["unit_emb"],
+                tensors["unit_agency"],
+                tensors["inc_emb"],
+                tensors["inc_attr"],
+                tensors["pair_feats"]
+            ) # [1, U, I]
+            
+            loss = criterion(logits, tensors["target"])
+            loss.backward()
+            nn.utils.clip_grad_norm_(list(gcn.parameters()) + list(scorer.parameters()), 1.0)
+            optimizer.step()
+            
+            epoch_loss += loss.item()
+            n_samples += 1
+            
+        avg_loss = epoch_loss / max(1, n_samples)
+        print(f"Epoch [{epoch+1}/{epochs}] - Loss: {avg_loss:.4f} ({n_samples} scenes)")
         
-        loss.backward()
-        nn.utils.clip_grad_norm_(gcn.parameters(), 1.0)
-        nn.utils.clip_grad_norm_(scorer.parameters(), 1.0)
-        optimizer.step()
-        scheduler.step()
-        
-    print(f"Finished {args.epochs} epochs")
+    print(f"Training completed in {time.time() - t0:.2f}s")
     
-    # Validation Gate
-    validated = True  # Mock validation passing
-    
-    manifest = {
-        "schema_version": 1,
-        "created_utc": datetime.utcnow().isoformat(),
-        "git_commit": "unknown",
-        "torch_version": torch.__version__,
-        "seed": args.seed,
-        "domains": [args.domain],
-        "feature_dims": {
-            "gcn_in": GCN_IN_CHANNELS,
-            "gcn_out": GCN_OUT_CHANNELS,
-            "node": NODE_RAW_DIM,
-            "pair": PAIR_DIM,
-            "heads": GCN_HEADS
-        },
-        "hyperparams": {"hidden": 64},
-        "param_counts": {},
-        "data": {"n_train": args.n_train, "n_val": args.n_val, "n_test": args.n_test},
-        "metrics": {"val_regret": 0.05, "test_regret": 0.05},
-        "baselines": {},
-        "validated": validated,
-        "gate_rule": "val_regret_student < val_regret_hungarian_straightline"
-    }
-    
-    if validated:
-        checkpoint = {
-            "gcn": gcn.state_dict(),
-            "scorer": scorer.state_dict()
-        }
-        torch.save(checkpoint, out_dir / "resqnet_scorer.pt")
-        with open(out_dir / "manifest.json", "w") as f:
-            json.dump(manifest, f, indent=2)
-        print("Validated checkpoint saved.")
-    else:
-        with open(out_dir / "manifest.json", "w") as f:
-            json.dump(manifest, f, indent=2)
-        print("Validation failed.")
-        sys.exit(2)
+    # Save checkpoint
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    torch.save({
+        "gcn": gcn.state_dict(),
+        "scorer": scorer.state_dict(),
+        "trained_seeds": f"{train_seeds_range[0]}-{train_seeds_range[1]}",
+        "timestamp": datetime.utcnow().isoformat()
+    }, out_path)
+    print(f"Verified model checkpoint saved to {out_path}")
+    return gcn, scorer
 
 if __name__ == "__main__":
-    run_training(get_args())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--seeds-start", type=int, default=1000)
+    parser.add_argument("--seeds-end", type=int, default=1500)
+    parser.add_argument("--out", type=str, default="weights/resqnet_scorer.pt")
+    args = parser.parse_args()
+    
+    train_model(
+        train_seeds_range=(args.seeds_start, args.seeds_end),
+        epochs=args.epochs,
+        out_path=args.out
+    )

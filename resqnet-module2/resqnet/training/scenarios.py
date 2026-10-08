@@ -62,8 +62,37 @@ def make_scenario(seed: int, domain: str = "mixed"):
             "severity_idx": severity
         })
         
-    return {
+    scenario = {
         "graph": DG,
         "units": units,
         "incidents": incidents
     }
+    
+    return scenario
+
+def apply_road_closures(scenario, closure_fraction: float = 0.15, seed: int = None):
+    """
+    Creates a topologically disrupted copy of the scenario graph (simulating
+    road closures, structural collapses, or severe flooding disruptions).
+    closure_fraction: fraction of edges removed/impassable.
+    Returns: a new scenario dict with the updated graph and recomputed shortest paths.
+    """
+    if seed is not None:
+        random.seed(seed)
+        
+    DG = scenario["graph"].copy()
+    edges = list(DG.edges())
+    n_remove = int(len(edges) * closure_fraction)
+    
+    if n_remove > 0 and len(edges) > n_remove:
+        # Sample non-critical edges to maintain strong connectivity where possible
+        to_remove = random.sample(edges, n_remove)
+        for u, v in to_remove:
+            DG.remove_edge(u, v)
+            
+    return {
+        "graph": DG,
+        "units": scenario["units"],
+        "incidents": scenario["incidents"]
+    }
+

@@ -1,6 +1,7 @@
 .idea
 .github
 .vscode
-.pyc
+*.pyc
 .env
 __pycache__/
+Android_Studio/

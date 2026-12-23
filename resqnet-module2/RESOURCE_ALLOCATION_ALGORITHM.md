@@ -271,19 +271,19 @@ $$P_{uj} = w_{\text{dist}} \cdot \mathcal{S}_{\text{dist}}(u, j) + w_{\text{role
 
 Where:
 - **Distance Factor**: $\mathcal{S}_{\text{dist}}(u, j) = \frac{1.0}{1.0 + d_{\text{haversine}}(u, j)}$
-- **Role Affinity Factor**: 
-  $$\mathcal{S}_{\text{role}}(u, j) = \begin{cases}
+- **Role Affinity Factor** (raw affinity $r_{uj}$ rescaled to $[0, 1]$):
+  $$r_{uj} = \begin{cases}
   2.0 - (0.4 \times \text{rank}) & \text{if role in affinity list for incident type} \\
   0.5 & \text{otherwise}
-  \end{cases}$$
-- **Severity Multiplier**:
-  $$\mathcal{S}_{\text{sev}}(j) = \begin{cases}
+  \end{cases}, \qquad \mathcal{S}_{\text{role}}(u, j) = \frac{r_{uj} - 0.5}{1.5}$$
+- **Severity Factor** (raw weight $s_j$ rescaled to $[0, 1]$):
+  $$s_j = \begin{cases}
   3.0 & \text{Critical} \\
   2.0 & \text{High} \\
   1.2 & \text{Medium} \\
   0.8 & \text{Low}
-  \end{cases}$$
-- **Weights**: $w_{\text{dist}} = 0.4$, $w_{\text{role}} = 0.4$, $w_{\text{sev}} = 0.2$.
+  \end{cases}, \qquad \mathcal{S}_{\text{sev}}(j) = \frac{s_j - 0.8}{2.2}$$
+- **Weights**: $w_{\text{dist}} = 0.5$, $w_{\text{role}} = 0.3$, $w_{\text{sev}} = 0.2$ (pre-registered in `configs/preregistered_evaluation_protocol.json`; `core/scoring.py`). Earlier versions used unnormalised factors with weights 0.4 / 0.4 / 0.2.
 
 #### The Hungarian Inversion
 To maximize total matching score using standard bipartite matching algorithms, the score matrix is negated to form a non-negative cost matrix:

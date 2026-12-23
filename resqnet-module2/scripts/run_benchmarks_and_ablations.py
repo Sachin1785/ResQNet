@@ -292,7 +292,7 @@ def run_suite(seeds_range=(200, 250), out_dir="results", mode="test", device="cp
     print(f"Seeds: {seeds_range[0]} to {seeds_range[1]-1} ({seeds_range[1]-seeds_range[0]} scenarios)")
     
     # Load trained models
-    checkpoint_path = Path("weights/resqnet_scorer.pt")
+    checkpoint_path = Path("weights/legacy-v1/resqnet_scorer.pt")  # frozen v1 scorer, see results/v1-preregistered/README.md
     if not checkpoint_path.exists():
         raise FileNotFoundError(f"Missing trained weights at {checkpoint_path}. Run train.py first!")
         
@@ -505,7 +505,7 @@ def perform_sensitivity_analysis(seeds_range, out_dir="results"):
         "lambda_10pct (0.1054)": 0.1054
     }
     
-    checkpoint_path = Path("weights/resqnet_scorer.pt")
+    checkpoint_path = Path("weights/legacy-v1/resqnet_scorer.pt")  # frozen v1 scorer, see results/v1-preregistered/README.md
     ckpt = torch.load(checkpoint_path, map_location="cpu")
     gcn = EvolvingGCNConv(in_channels=GCN_IN_CHANNELS, out_channels=GCN_OUT_CHANNELS, heads=GCN_HEADS)
     scorer = PairwiseTransformerScorer(

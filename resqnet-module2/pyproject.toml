@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "resqnet"
 version = "0.1.0"
 description = "Hierarchical Fair Disaster Resource Allocator"
+requires-python = ">=3.14"
 dependencies = [
     "pydantic>=2.0.0",
     "torch>=2.0.0",
@@ -23,6 +24,7 @@ dependencies = [
     "fastapi>=0.141.1",
     "uvicorn>=0.52.3",
     "scikit-learn>=1.7.2",
+    "pandas>=2.0",  # scripts/run_benchmarks_and_ablations.py
 ]
 
 [project.optional-dependencies]

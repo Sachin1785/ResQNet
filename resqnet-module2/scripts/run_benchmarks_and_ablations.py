@@ -18,6 +18,11 @@ from resqnet.models.evolve_gcn import EvolvingGCNConv
 from resqnet.models.pair_scorer import PairwiseTransformerScorer
 from resqnet.core.features import (
     GCN_IN_CHANNELS, GCN_OUT_CHANNELS, GCN_HEADS, NODE_RAW_DIM, PAIR_DIM,
+)
+
+# v1 feature builders (frozen with the v1 scorer); see scripts/legacy/features_v1.py
+sys.path.insert(0, str(Path(__file__).resolve().parent / "legacy"))
+from features_v1 import (  # noqa: E402
     build_incident_features, build_graph_node_features, build_pair_features
 )
 from resqnet.core.scoring import (

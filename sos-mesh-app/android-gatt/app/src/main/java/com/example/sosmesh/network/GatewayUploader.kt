@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.util.Log
+import com.example.sosmesh.BuildConfig
 import com.example.sosmesh.data.SosRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,22 +51,23 @@ class GatewayUploader(context: Context) {
             Log.d("GatewayUploader", "Found ${messages.size} pending messages for upload")
             
             try {
-                val batchRequest = BatchRequest(messages)
-                val response = ApiClient.instance.sendBatch(batchRequest)
-                if (response.isSuccessful && response.body() != null) {
-                    val batchResponse = response.body()!!
-                    if (batchResponse.success) {
-                        val receipts = batchResponse.receipts
-                        Log.d("GatewayUploader", "✅ Uploaded batch successfully. Receipts: ${receipts.size}")
-                        receipts.forEach { msgId ->
-                            repository.markDelivered(msgId)
-                        }
-                    } else {
-                        Log.e("GatewayUploader", "❌ Batch upload reported failure")
+                // backend accepts at most 500 bundles per request (routes/sos_mesh.py MAX_BUNDLES)
+              for (chunk in messages.chunked(500)) {
+                val request = MeshSyncRequest(BuildConfig.MESH_DEVICE_ID, chunk.map { it.toBundle() })
+                val response = ApiClient.instance.syncBundles(request)
+                val body = response.body()
+                if (response.isSuccessful && body != null && body.success) {
+                    // stored / merged / duplicate all mean the backend has the SOS
+                    val accepted = body.acks.filter { it.status != "rejected" }
+                    accepted.forEach { repository.markDelivered(it.msgId) }
+                    body.acks.filter { it.status == "rejected" }.forEach {
+                        Log.w("GatewayUploader", "Rejected ${it.msgId}: ${it.reason}")
                     }
+                    Log.d("GatewayUploader", "✅ Synced ${accepted.size}/${chunk.size} messages")
                 } else {
-                    Log.e("GatewayUploader", "❌ Failed batch upload: ${response.code()}")
+                    Log.e("GatewayUploader", "❌ Mesh sync failed: HTTP ${response.code()}")
                 }
+              }
             } catch (e: Exception) {
                 Log.e("GatewayUploader", "❌ Error during batch upload", e)
             }

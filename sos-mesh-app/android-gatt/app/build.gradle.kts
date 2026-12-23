@@ -1,3 +1,13 @@
+import java.util.Properties
+
+// Backend URL and mesh-gateway credentials, from local.properties (never committed).
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun localProp(key: String, default: String = "") =
+    (localProps.getProperty(key) ?: default).replace("\\", "\\\\").replace("\"", "\\\"")
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -16,6 +26,14 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "RESQNET_API_BASE", "\"${localProp("resqnet.apiBase", "http://10.0.2.2:5000/api/")}\"")
+        buildConfigField("String", "MESH_DEVICE_ID", "\"${localProp("resqnet.meshDeviceId")}\"")
+        buildConfigField("String", "MESH_DEVICE_SECRET", "\"${localProp("resqnet.meshDeviceSecret")}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {

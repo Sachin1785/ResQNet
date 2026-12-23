@@ -1,0 +1,122 @@
+[
+  {
+    "size": "10x10",
+    "timing_median_ms": {
+      "matrix_ms": 0.15,
+      "hungarian_ms": 0.01,
+      "greedy_ms": 0.07,
+      "rounds_ms": 0.25
+    },
+    "quality": {
+      "greedy": {
+        "mean_km": 13.635,
+        "p90_km": 22.438,
+        "assigned": 8.9,
+        "unfilled_slots": 6.1,
+        "gini_region_mean_km": 0.217
+      },
+      "rounds": {
+        "mean_km": 11.616,
+        "p90_km": 21.237,
+        "assigned": 10,
+        "unfilled_slots": 6.4,
+        "gini_region_mean_km": 0.285
+      }
+    },
+    "wilcoxon_rounds_vs_greedy_mean_km": {
+      "statistic": 14.0,
+      "p_value": 0.193359375,
+      "n": 10
+    }
+  },
+  {
+    "size": "25x40",
+    "timing_median_ms": {
+      "matrix_ms": 1.34,
+      "hungarian_ms": 0.02,
+      "greedy_ms": 0.36,
+      "rounds_ms": 3.35
+    },
+    "quality": {
+      "greedy": {
+        "mean_km": 7.758,
+        "p90_km": 15.754,
+        "assigned": 31.9,
+        "unfilled_slots": 4.1,
+        "gini_region_mean_km": 0.211
+      },
+      "rounds": {
+        "mean_km": 7.591,
+        "p90_km": 16.66,
+        "assigned": 37.1,
+        "unfilled_slots": 4.1,
+        "gini_region_mean_km": 0.227
+      }
+    },
+    "wilcoxon_rounds_vs_greedy_mean_km": {
+      "statistic": 24.0,
+      "p_value": 0.76953125,
+      "n": 10
+    }
+  },
+  {
+    "size": "50x75",
+    "timing_median_ms": {
+      "matrix_ms": 7.68,
+      "hungarian_ms": 0.07,
+      "greedy_ms": 1.58,
+      "rounds_ms": 13.4
+    },
+    "quality": {
+      "greedy": {
+        "mean_km": 6.264,
+        "p90_km": 12.768,
+        "assigned": 63.3,
+        "unfilled_slots": 9.5,
+        "gini_region_mean_km": 0.207
+      },
+      "rounds": {
+        "mean_km": 5.891,
+        "p90_km": 13.321,
+        "assigned": 73.9,
+        "unfilled_slots": 9.8,
+        "gini_region_mean_km": 0.236
+      }
+    },
+    "wilcoxon_rounds_vs_greedy_mean_km": {
+      "statistic": 18.0,
+      "p_value": 0.375,
+      "n": 10
+    }
+  },
+  {
+    "size": "100x150",
+    "timing_median_ms": {
+      "matrix_ms": 21.04,
+      "hungarian_ms": 0.15,
+      "greedy_ms": 4.0,
+      "rounds_ms": 47.87
+    },
+    "quality": {
+      "greedy": {
+        "mean_km": 4.885,
+        "p90_km": 10.159,
+        "assigned": 127.5,
+        "unfilled_slots": 16.6,
+        "gini_region_mean_km": 0.183
+      },
+      "rounds": {
+        "mean_km": 4.432,
+        "p90_km": 10.268,
+        "assigned": 147.9,
+        "unfilled_slots": 16.7,
+        "gini_region_mean_km": 0.198
+      }
+    },
+    "wilcoxon_rounds_vs_greedy_mean_km": {
+      "statistic": 4.0,
+      "p_value": 0.013671875,
+      "n": 10
+    }
+  }
+]

@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react"
 import { Mic, MicOff, X, MessageSquare, Loader2, Volume2 } from "lucide-react"
 import { voiceBotAPI } from "@/lib/api"
+import { newClientId } from "@/lib/outbox"
 
 export default function VoiceBot() {
     const [isOpen, setIsOpen] = useState(false)
@@ -101,6 +102,23 @@ export default function VoiceBot() {
         try {
             const res = await voiceBotAPI.chat(input, currentHistory)
             updateHistory(res.history)
+
+            // When Arya closes the conversation, file the real report (needs browser GPS).
+            if (res.complete) {
+                navigator.geolocation?.getCurrentPosition(
+                    async (pos) => {
+                        try {
+                            const r = await voiceBotAPI.finalize(res.history, pos.coords.latitude, pos.coords.longitude, newClientId())
+                            setError(null)
+                            setText(`Report #${r.incident_id} ${r.status === "created" ? "created" : "added to an existing incident"}.`)
+                        } catch (e: any) {
+                            setError(e?.message || "Could not file the report. Please use the Report tab.")
+                        }
+                    },
+                    () => setError("Location permission is needed to file your report. Please use the Report tab."),
+                    { enableHighAccuracy: true, timeout: 10000 },
+                )
+            }
 
             if (res.audio) {
                 playAudio(res.audio)

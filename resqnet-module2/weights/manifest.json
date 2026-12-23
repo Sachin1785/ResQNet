@@ -1,12 +1,13 @@
 {
-  "schema_version": 1,
-  "created_utc": "2026-10-07T19:24:27.998321",
-  "git_commit": "unknown",
+  "schema_version": 2,
+  "created_utc": "2026-12-04T10:05:18Z",
+  "git_commit": "uncommitted",
   "torch_version": "2.13.0+cpu",
   "seed": 1337,
-  "domains": [
-    "mixed"
-  ],
+  "training": "imitation of road-distance multi-round Hungarian teacher (train.py)",
+  "domains": [],
+  "validated": false,
+  "gate_rule": "per domain: mean val regret(student) < mean val regret(straight-line solve_rounds)",
   "feature_dims": {
     "gcn_in": 8,
     "gcn_out": 16,
@@ -15,19 +16,237 @@
     "heads": 2
   },
   "hyperparams": {
-    "hidden": 64
+    "hidden": 64,
+    "epochs": 12,
+    "lr": 0.001,
+    "batch": 16,
+    "blend": 0.3
   },
-  "param_counts": {},
   "data": {
-    "n_train": 64,
-    "n_val": 16,
-    "n_test": 16
+    "n_train": 1500,
+    "n_val": 200,
+    "n_test": 200
   },
   "metrics": {
-    "val_regret": 0.05,
-    "test_regret": 0.05
+    "val": {
+      "knn": {
+        "baseline_regret": 0.0005704816515155014,
+        "student_regret": 0.0019564062183767385,
+        "n": 200
+      },
+      "road": {
+        "baseline_regret": 0.0005704816515155014,
+        "student_regret": 0.001691941730920878,
+        "n": 200
+      }
+    },
+    "test": {
+      "knn": {
+        "baseline_regret": 0.0007636494043947974,
+        "student_regret": 0.0014776717187374993,
+        "n": 200
+      },
+      "road": {
+        "baseline_regret": 0.0007636494043947974,
+        "student_regret": 0.0014639872378825387,
+        "n": 200
+      }
+    },
+    "val_regret": null,
+    "test_regret": null
   },
-  "baselines": {},
-  "validated": true,
-  "gate_rule": "val_regret_student < val_regret_hungarian_straightline"
+  "history": [
+    {
+      "epoch": 1,
+      "loss": 1.2527898300687472,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0012741546104736634,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0012874138113391348,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 2,
+      "loss": 1.04300982238849,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0010200460904491266,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0009589040442428141,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 3,
+      "loss": 0.9433658457597097,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0012262023547039635,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0012242857885661304,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 4,
+      "loss": 0.8864437381426493,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0015938528791447232,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0014790832701550725,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 5,
+      "loss": 0.8381089153488477,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0015016296855149052,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0013834254077933373,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 6,
+      "loss": 0.814408601274093,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0013282270084024994,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.001228203012894575,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 7,
+      "loss": 0.7929740197956562,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0017203666141592203,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.001589300918721199,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 8,
+      "loss": 0.7707132092515627,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0015852495696303222,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0015437480184785077,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 9,
+      "loss": 0.7551864236791929,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0018805016157025635,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.001716646945842043,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 10,
+      "loss": 0.7482973594193657,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0018566517002718806,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0016201591683966624,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 11,
+      "loss": 0.7368455195849141,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0017520030468942604,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0016269573890634306,
+          "n": 200
+        }
+      }
+    },
+    {
+      "epoch": 12,
+      "loss": 0.7334774844348431,
+      "val": {
+        "knn": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.0019564062183767385,
+          "n": 200
+        },
+        "road": {
+          "baseline_regret": 0.0005704816515155014,
+          "student_regret": 0.001691941730920878,
+          "n": 200
+        }
+      }
+    }
+  ]
 }

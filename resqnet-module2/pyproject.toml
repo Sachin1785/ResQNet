@@ -26,6 +26,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Lets backend/ai_dispatch_worker.py run in this environment (torch + the backend's runtime deps).
+worker = [
+    "python-dotenv>=1.0",
+    "werkzeug>=3.0",
+    "flask>=3.0",
+    "flask-socketio>=5.3",
+    "itsdangerous>=2.1",
+    "requests>=2.31",
+    "redis>=5.0",
+]
 test = [
     "pytest>=7.0",
     "pytest-cov>=4.0",

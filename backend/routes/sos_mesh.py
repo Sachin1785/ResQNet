@@ -1,306 +1,208 @@
-from flask import Blueprint, request, jsonify
-from database import get_db_connection
-from datetime import datetime
+"""SOS Mesh gateway endpoints.
+
+POST /api/mesh/sync   batch of DTN bundles from a gateway phone (device HMAC signature)
+POST /api/sosmesh     single legacy SOS message (same signature), kept as a compatibility shim
+Per-bundle ACK statuses (`stored | merged | duplicate | rejected`) feed MultiTierAck on the app.
+
+Contract: docs/openapi/mesh.yaml. Simulator: scripts/mesh_gateway_sim.py.
+"""
+import hashlib
 import json
-from utils.geo_utils import calculate_distance
-from utils.notification_utils import broadcast_incident_notification
+from typing import Literal, Optional
 
-sos_mesh_bp = Blueprint('sos_mesh', __name__)
+from flask import Blueprint, jsonify, request
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
-@sos_mesh_bp.route('/sosmesh', methods=['POST'])
-def receive_sos_mesh():
-    """
-    Receive SOS messages from Bluetooth mesh network.
-    
-    Expected JSON structure:
-    {
-        "msg_id": "89d19edd-...",
-        "type": "SOS",
-        "name": "John Doe",
-        "latitude": 28.6139,
-        "longitude": 77.2090,
-        "emergency": "Medical Emergency",
-        "timestamp": 1770233307256,
-        "delivered": false
-    }
-    """
-    data = request.get_json()
-    
-    # Validate required fields
-    required_fields = ['msg_id', 'name', 'latitude', 'longitude', 'emergency', 'timestamp']
-    for field in required_fields:
-        if field not in data:
-            return jsonify({
-                'success': False,
-                'error': f'Missing required field: {field}'
-            }), 400
-    
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Map emergency type to incident type and severity
-    emergency_type = data.get('emergency', 'Unknown Emergency')
-    incident_type_map = {
-        'Medical Emergency': ('medical', 'critical'),
-        'Fire': ('fire', 'critical'),
-        'Accident': ('accident', 'high'),
-        'Crime': ('security', 'high'),
-        'Natural Disaster': ('natural_disaster', 'critical'),
-        'Other': ('other', 'medium')
-    }
-    
-    incident_type, severity = incident_type_map.get(
-        emergency_type,
-        ('other', 'high')
-    )
-    
-    # Check for existing active incidents at similar location (within 500m)
-    cursor.execute('''
-        SELECT id, lat, lng, report_count, sosmesh_messages FROM incidents 
-        WHERE type = ? AND status = 'active'
-    ''', (incident_type,))
-    
-    active_incidents = [dict(row) for row in cursor.fetchall()]
-    
-    duplicate_incident = None
-    for incident in active_incidents:
-        distance = calculate_distance(
-            data['latitude'], data['longitude'],
-            incident['lat'], incident['lng']
+from auth.decorators import STAFF, current_user, public, require_auth
+from auth.devices import DeviceAuthError, device_error, register_device, verify_signed_request
+from database import db
+from extensions import limiter
+from services.ingest import IngestValidationError, ingest_report
+
+sos_mesh_bp = Blueprint("sos_mesh", __name__)
+MAX_BUNDLES = 500
+PRIORITY_SEVERITY = {"P0": "critical", "P1": "high", "P2": "medium"}
+LEGACY_EMERGENCY = {
+    "Medical Emergency": ("medical", "critical"),
+    "Fire": ("fire", "critical"),
+    "Accident": ("accident", "high"),
+    "Crime": ("security", "high"),
+    "Natural Disaster": ("natural_disaster", "critical"),
+    "Other": ("other", "medium"),
+}
+
+
+class Bundle(BaseModel):
+    msg_id: str = Field(min_length=1, max_length=100)
+    priority: Literal["P0", "P1", "P2"] = "P0"
+    origin_ts: str | int | float
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    type: str = "other"
+    severity: Optional[Literal["low", "medium", "high", "critical"]] = None
+    name: Optional[str] = Field(default=None, max_length=100)
+    text: Optional[str] = Field(default=None, max_length=1000)
+    hop_count: int = Field(default=0, ge=0, le=64)
+    ttl: int = Field(default=5, ge=0, le=64)
+    origin_device_id: Optional[str] = Field(default=None, max_length=100)
+    payload_hash: Optional[str] = None
+    sig: Optional[str] = None
+
+    @field_validator("type")
+    @classmethod
+    def _lower(cls, v):
+        return v.strip().lower()
+
+
+def payload_hash(b):
+    """sha256 over the fields relays must not change (hop_count/ttl may change in transit)."""
+    canonical = f"{b['msg_id']}|{float(b['lat']):.6f}|{float(b['lng']):.6f}|{str(b['type']).lower()}|{b['origin_ts']}"
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def process_bundle(raw, gateway_id):
+    msg_id = str(raw.get("msg_id", "")) if isinstance(raw, dict) else ""
+    try:
+        b = Bundle.model_validate(raw)
+    except ValidationError as exc:
+        return {"msg_id": msg_id, "status": "rejected", "reason": exc.errors()[0]["msg"]}
+    data = b.model_dump()
+    if b.payload_hash and b.payload_hash != payload_hash(data):
+        return {"msg_id": b.msg_id, "status": "rejected", "reason": "payload_hash mismatch"}
+
+    with db() as conn:
+        seen = conn.execute("SELECT incident_id FROM mesh_bundles WHERE msg_id = ?", (b.msg_id,)).fetchone()
+    if seen:
+        return {"msg_id": b.msg_id, "status": "duplicate", "incident_id": seen["incident_id"]}
+
+    incident_id, status = None, "stored"
+    if b.priority == "P0":  # P1 status / P2 bulk are stored, not turned into incidents
+        try:
+            result = ingest_report(
+                source="mesh",
+                type=b.type,
+                severity=b.severity or PRIORITY_SEVERITY[b.priority],
+                lat=b.lat,
+                lng=b.lng,
+                title=f"SOS: {b.type.replace('_', ' ').title()}" + (f" - {b.name}" if b.name else ""),
+                description=(b.text or "Emergency reported via SOS Bluetooth mesh")
+                + f"\n\nMessage ID: {b.msg_id} | hops: {b.hop_count} | gateway: {gateway_id}",
+                location_name=f"Mesh location ({b.lat:.4f}, {b.lng:.4f})",
+                reporter_device=b.origin_device_id or b.msg_id,
+                external_id=b.msg_id,
+                payload=data,
+            )
+        except IngestValidationError as exc:
+            return {"msg_id": b.msg_id, "status": "rejected", "reason": str(exc)}
+        incident_id = result.incident_id
+        status = {"created": "stored", "merged": "merged", "duplicate": "duplicate"}[result.status]
+
+    with db() as conn:
+        conn.execute(
+            """INSERT OR IGNORE INTO mesh_bundles (msg_id, bundle_hash, origin_device_id, gateway_device_id,
+                   priority, hop_count, payload_json, ack_status, incident_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (b.msg_id, payload_hash(data), b.origin_device_id, gateway_id, b.priority, b.hop_count,
+             json.dumps(data, default=str), status, incident_id),
         )
-        if distance <= 500:  # 500 meters threshold
-            duplicate_incident = incident
-            break
-    
-    if duplicate_incident:
-        # Update existing incident with new SOS mesh message
-        new_count = (duplicate_incident['report_count'] or 1) + 1
-        
-        # Parse existing sosmesh_messages or create new list
-        existing_messages = []
-        if duplicate_incident['sosmesh_messages']:
-            try:
-                existing_messages = json.loads(duplicate_incident['sosmesh_messages'])
-            except json.JSONDecodeError:
-                existing_messages = []
-        
-        # Check if this message ID already exists (deduplication)
-        if any(msg.get('msg_id') == data['msg_id'] for msg in existing_messages):
-            conn.close()
-            return jsonify({
-                'success': True,
-                'status': 'already_exists',
-                'incident_id': duplicate_incident['id'],
-                'msg_id': data['msg_id'],
-                'message': 'SOS message already received'
-            }), 200
-        
-        # Add new message to the list
-        existing_messages.append({
-            'msg_id': data['msg_id'],
-            'name': data['name'],
-            'latitude': data['latitude'],
-            'longitude': data['longitude'],
-            'emergency': data['emergency'],
-            'timestamp': data['timestamp'],
-            'delivered': data.get('delivered', False),
-            'received_at': datetime.now().isoformat()
-        })
-        
-        # Update incident
-        cursor.execute('''
-            UPDATE incidents 
-            SET report_count = ?, 
-                sosmesh_messages = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-        ''', (new_count, json.dumps(existing_messages), duplicate_incident['id']))
-        
-        # Add timeline event
-        cursor.execute('''
-            INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-            VALUES (?, ?, ?, ?)
-        ''', (
-            duplicate_incident['id'], 
-            'sosmesh_report', 
-            f'SOS Mesh report from {data["name"]} - {data["emergency"]}. Total reports: {new_count}', 
-            'SOS Mesh'
-        ))
-        
         conn.commit()
-        conn.close()
-        
-        return jsonify({
-            'success': True,
-            'status': 'merged',
-            'incident_id': duplicate_incident['id'],
-            'msg_id': data['msg_id'],
-            'message': 'SOS message merged with existing incident',
-            'report_count': new_count
-        }), 200
-    
-    # Create new incident from SOS mesh message
-    title = f"SOS: {data['emergency']} - {data['name']}"
-    description = f"Emergency reported via SOS Bluetooth Mesh Network.\n\nReporter: {data['name']}\nEmergency Type: {data['emergency']}\nMessage ID: {data['msg_id']}"
-    
-    # Create initial sosmesh_messages array
-    initial_message = [{
-        'msg_id': data['msg_id'],
-        'name': data['name'],
-        'latitude': data['latitude'],
-        'longitude': data['longitude'],
-        'emergency': data['emergency'],
-        'timestamp': data['timestamp'],
-        'delivered': data.get('delivered', False),
-        'received_at': datetime.now().isoformat()
-    }]
-    
-    cursor.execute('''
-        INSERT INTO incidents (
-            title, description, type, severity, status,
-            lat, lng, location_name, report_source, report_count, sosmesh_messages
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (
-        title,
-        description,
-        incident_type,
-        severity,
-        'active',
-        data['latitude'],
-        data['longitude'],
-        f"SOS Mesh Location ({data['latitude']:.4f}, {data['longitude']:.4f})",
-        'sosmesh',
-        1,
-        json.dumps(initial_message)
-    ))
-    
-    incident_id = cursor.lastrowid
-    
-    # Add timeline event
-    cursor.execute('''
-        INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-        VALUES (?, ?, ?, ?)
-    ''', (
-        incident_id, 
-        'incident_created', 
-        f'Incident created from SOS Mesh: {data["emergency"]} reported by {data["name"]}', 
-        'SOS Mesh'
-    ))
-    
-    conn.commit()
-    conn.close()
-    
-    # Broadcast notification
-    notification = broadcast_incident_notification(
-        incident_id,
-        f"🚨 SOS MESH ALERT: {severity.upper()}",
-        f"{data['emergency']} - {data['name']}",
-        'critical' if severity == 'critical' else 'high'
+    return {"msg_id": b.msg_id, "status": status, "incident_id": incident_id}
+
+
+@sos_mesh_bp.route("/mesh/sync", methods=["POST"])
+@public("mesh gateway; authenticated by device HMAC signature")
+@limiter.limit("120 per minute")
+def mesh_sync():
+    try:
+        device = verify_signed_request("mesh_gateway")
+    except DeviceAuthError as exc:
+        return device_error(exc)
+    body = request.get_json(silent=True) or {}
+    bundles = body.get("bundles")
+    if not isinstance(bundles, list) or not bundles:
+        return jsonify(success=False, error="bundles must be a non-empty list"), 400
+    if len(bundles) > MAX_BUNDLES:
+        return jsonify(success=False, error=f"at most {MAX_BUNDLES} bundles per request"), 413
+    acks = [process_bundle(b, device["device_id"]) for b in bundles]
+    summary = {}
+    for a in acks:
+        summary[a["status"]] = summary.get(a["status"], 0) + 1
+    return jsonify(success=True, gateway_id=device["device_id"], acks=acks, summary=summary)
+
+
+@sos_mesh_bp.route("/sosmesh", methods=["POST"])
+@public("legacy single-message mesh endpoint; device HMAC signature")
+@limiter.limit("120 per minute")
+def receive_sos_mesh():
+    try:
+        device = verify_signed_request("mesh_gateway")
+    except DeviceAuthError as exc:
+        return device_error(exc)
+    data = request.get_json(silent=True) or {}
+    for field in ("msg_id", "latitude", "longitude", "emergency", "timestamp"):
+        if field not in data:
+            return jsonify(success=False, error=f"Missing required field: {field}"), 400
+    itype, severity = LEGACY_EMERGENCY.get(data["emergency"], ("other", "high"))
+    ack = process_bundle(
+        {
+            "msg_id": data["msg_id"], "priority": "P0", "origin_ts": data["timestamp"],
+            "lat": data["latitude"], "lng": data["longitude"], "type": itype, "severity": severity,
+            "name": data.get("name"), "text": f"{data['emergency']} reported by {data.get('name', 'unknown')}",
+        },
+        device["device_id"],
     )
-    
-    print(f"🚨 RECEIVED SOS MESH: {data['name']} - {data['emergency']}")
-    print(f"📍 Location: {data['latitude']}, {data['longitude']}")
-    print(f"🆔 Message ID: {data['msg_id']}")
-    print(f"📋 Created Incident ID: {incident_id}")
-    
-    return jsonify({
-        'success': True,
-        'status': 'created',
-        'incident_id': incident_id,
-        'msg_id': data['msg_id'],
-        'message': 'New incident created from SOS mesh message',
-        'notification': notification
-    }), 201
+    if ack["status"] == "rejected":
+        return jsonify(success=False, error=ack["reason"], msg_id=ack["msg_id"]), 400
+    legacy = {"stored": "created", "merged": "merged", "duplicate": "already_exists"}[ack["status"]]
+    return jsonify(success=True, status=legacy, incident_id=ack["incident_id"], msg_id=ack["msg_id"]), (
+        201 if legacy == "created" else 200
+    )
 
 
-@sos_mesh_bp.route('/sosmesh/messages', methods=['GET'])
+@sos_mesh_bp.route("/mesh/devices", methods=["POST"])
+@require_auth(STAFF)
+def register_mesh_device():
+    data = request.get_json(silent=True) or {}
+    device_id = (data.get("device_id") or "").strip()
+    if not device_id:
+        return jsonify(success=False, error="device_id required"), 400
+    with db() as conn:
+        secret = register_device(conn, device_id, "mesh_gateway", data.get("name"), current_user()["user_id"])
+        conn.commit()
+    # The secret is shown once; the gateway app stores it in its keystore.
+    return jsonify(success=True, device_id=device_id, secret=secret), 201
+
+
+@sos_mesh_bp.route("/mesh/devices", methods=["GET"])
+@require_auth(STAFF)
+def list_mesh_devices():
+    with db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT device_id, kind, name, active, created_at FROM devices WHERE kind = 'mesh_gateway'"
+        )]
+    return jsonify(success=True, devices=rows)
+
+
+@sos_mesh_bp.route("/sosmesh/messages", methods=["GET"])
+@require_auth(STAFF)
 def get_all_sosmesh_messages():
-    """Get all SOS mesh messages from all incidents"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    cursor.execute('''
-        SELECT id, title, type, severity, status, lat, lng, 
-               sosmesh_messages, created_at, updated_at, report_count
-        FROM incidents 
-        WHERE sosmesh_messages IS NOT NULL
-        ORDER BY updated_at DESC
-    ''')
-    
-    incidents = []
-    for row in cursor.fetchall():
-        incident = dict(row)
-        
-        # Parse sosmesh_messages JSON
-        if incident['sosmesh_messages']:
-            try:
-                incident['sosmesh_messages'] = json.loads(incident['sosmesh_messages'])
-            except json.JSONDecodeError:
-                incident['sosmesh_messages'] = []
-        else:
-            incident['sosmesh_messages'] = []
-        
-        incidents.append(incident)
-    
-    conn.close()
-    
-    # Flatten all messages for easier access
-    all_messages = []
-    for incident in incidents:
-        for msg in incident.get('sosmesh_messages', []):
-            all_messages.append({
-                **msg,
-                'incident_id': incident['id'],
-                'incident_title': incident['title'],
-                'incident_status': incident['status']
-            })
-    
-    return jsonify({
-        'success': True,
-        'incidents_with_sosmesh': incidents,
-        'total_incidents': len(incidents),
-        'all_messages': all_messages,
-        'total_messages': len(all_messages)
-    })
+    with db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            """SELECT m.*, i.title AS incident_title, i.status AS incident_status FROM mesh_bundles m
+               LEFT JOIN incidents i ON i.id = m.incident_id ORDER BY m.id DESC LIMIT 1000"""
+        )]
+    for r in rows:
+        r["payload"] = json.loads(r.pop("payload_json") or "{}")
+    return jsonify(success=True, all_messages=rows, total_messages=len(rows))
 
 
-@sos_mesh_bp.route('/sosmesh/messages/<msg_id>', methods=['GET'])
+@sos_mesh_bp.route("/sosmesh/messages/<msg_id>", methods=["GET"])
+@require_auth(STAFF)
 def get_sosmesh_message(msg_id):
-    """Get a specific SOS mesh message by its message ID"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    cursor.execute('''
-        SELECT id, title, type, severity, status, lat, lng, 
-               sosmesh_messages, created_at, updated_at
-        FROM incidents 
-        WHERE sosmesh_messages IS NOT NULL
-    ''')
-    
-    for row in cursor.fetchall():
-        incident = dict(row)
-        
-        if incident['sosmesh_messages']:
-            try:
-                messages = json.loads(incident['sosmesh_messages'])
-                for msg in messages:
-                    if msg.get('msg_id') == msg_id:
-                        conn.close()
-                        return jsonify({
-                            'success': True,
-                            'message': msg,
-                            'incident': {
-                                'id': incident['id'],
-                                'title': incident['title'],
-                                'status': incident['status'],
-                                'severity': incident['severity']
-                            }
-                        })
-            except json.JSONDecodeError:
-                continue
-    
-    conn.close()
-    return jsonify({
-        'success': False,
-        'error': 'Message not found'
-    }), 404
+    with db() as conn:
+        row = conn.execute("SELECT * FROM mesh_bundles WHERE msg_id = ?", (msg_id,)).fetchone()
+    if not row:
+        return jsonify(success=False, error="Message not found"), 404
+    data = dict(row)
+    data["payload"] = json.loads(data.pop("payload_json") or "{}")
+    return jsonify(success=True, message=data)

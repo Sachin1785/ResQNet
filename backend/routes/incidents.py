@@ -1,792 +1,464 @@
-from flask import Blueprint, request, jsonify, current_app
-from database import get_db_connection
-from datetime import datetime, timedelta
-from utils.file_utils import save_file
-from utils.geo_utils import calculate_distance
-from utils.notification_utils import broadcast_incident_notification
-from utils.ai_utils import ai_handler
-from config import Config
-import threading
-import os
+import json
 
-incidents_bp = Blueprint('incidents', __name__)
+from flask import Blueprint, jsonify, request
 
-@incidents_bp.route('/attachments', methods=['GET'])
+from auth.decorators import ANY, OPS, STAFF, current_user, is_staff, require_auth
+from database import db, write_txn
+from domain.states import DISPATCHABLE_TRUST_STATES, INCIDENT_TYPES, SEVERITIES
+from extensions import limiter
+from services import assignments, jobs, realtime, serialize, trust
+from services.ingest import IngestValidationError, ingest_report
+from utils.file_utils import UploadRejected, save_file
+from utils.timeutil import utcnow_iso
+
+incidents_bp = Blueprint("incidents", __name__)
+
+EDITABLE = ("title", "description", "type", "severity", "lat", "lng", "location_name", "victims_count")
+CLOSED = ("resolved", "cancelled")
+
+
+def _err(msg, code=400, **extra):
+    return jsonify(success=False, error=msg, **extra), code
+
+
+def _can_view(claims, incident):
+    if claims["role"] != "citizen":
+        return True
+    if incident["reported_by"] == claims["user_id"]:
+        return True
+    return incident["status"] == "active" and incident["trust_state"] in DISPATCHABLE_TRUST_STATES
+
+
+def _attach_children(conn, incidents, claims):
+    if not incidents:
+        return incidents
+    ids = [i["id"] for i in incidents]
+    marks = ",".join("?" * len(ids))
+    ops = claims["role"] != "citizen"
+    by_id = {i["id"]: i for i in incidents}
+    for i in incidents:
+        i.update(responders=[], resources=[], attachments=[], attachments_count=0)
+    for r in conn.execute(
+        f"SELECT id, name, role, status, lat, lng, assigned_incident_id FROM personnel WHERE assigned_incident_id IN ({marks})", ids
+    ):
+        by_id[r["assigned_incident_id"]]["responders"].append(dict(r))
+    for r in conn.execute(
+        f"SELECT id, name, type, status, assigned_incident_id FROM resources WHERE assigned_incident_id IN ({marks})", ids
+    ):
+        by_id[r["assigned_incident_id"]]["resources"].append(dict(r))
+    for r in conn.execute(f"SELECT * FROM attachments WHERE incident_id IN ({marks}) ORDER BY created_at DESC", ids):
+        inc = by_id[r["incident_id"]]
+        inc["attachments_count"] += 1
+        if ops or inc.get("reported_by") == claims["user_id"]:
+            inc["attachments"].append(serialize.attachment(r))
+    return incidents
+
+
+@incidents_bp.route("/attachments", methods=["GET"])
+@require_auth(STAFF)
 def get_all_attachments():
-    """Get all file attachments across all incidents for Evidence Gallery"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    limit = request.args.get('limit', 100)
-    
-    cursor.execute('''
-        SELECT a.*, i.title as incident_title, i.severity as incident_severity
-        FROM attachments a
-        JOIN incidents i ON a.incident_id = i.id
-        ORDER BY a.created_at DESC
-        LIMIT ?
-    ''', (limit,))
-    
-    attachments = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'count': len(attachments),
-        'attachments': attachments
-    })
+    limit = min(request.args.get("limit", 100, type=int), 500)
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT a.*, i.title AS incident_title, i.severity AS incident_severity, i.trust_state
+               FROM attachments a JOIN incidents i ON a.incident_id = i.id
+               ORDER BY a.created_at DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    data = [serialize.attachment(r) for r in rows]
+    return jsonify(success=True, count=len(data), attachments=data)
 
-@incidents_bp.route('/incidents/<int:incident_id>/attachments', methods=['GET'])
+
+@incidents_bp.route("/incidents/<int:incident_id>/attachments", methods=["GET"])
+@require_auth(ANY)
 def get_incident_attachments(incident_id):
-    """Get all attachments for a specific incident"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    cursor.execute('''
-        SELECT * FROM attachments
-        WHERE incident_id = ?
-        ORDER BY created_at DESC
-    ''', (incident_id,))
-    
-    attachments = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'count': len(attachments),
-        'attachments': attachments
-    })
+    claims = current_user()
+    with db() as conn:
+        inc = conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+        if not inc:
+            return _err("Incident not found", 404)
+        if claims["role"] == "citizen" and inc["reported_by"] != claims["user_id"]:
+            return _err("forbidden", 403)
+        rows = conn.execute(
+            "SELECT * FROM attachments WHERE incident_id = ? ORDER BY created_at DESC", (incident_id,)
+        ).fetchall()
+    data = [serialize.attachment(r) for r in rows]
+    return jsonify(success=True, count=len(data), attachments=data)
 
 
-@incidents_bp.route('/incidents', methods=['GET'])
+@incidents_bp.route("/incidents", methods=["GET"])
+@require_auth(ANY)
 def get_incidents():
-    """Get all incidents with optional filters"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Get query parameters
-    status = request.args.get('status')
-    severity = request.args.get('severity')
-    incident_type = request.args.get('type')
-    
-    query = 'SELECT * FROM incidents WHERE 1=1'
-    params = []
-    
-    if status:
-        query += ' AND status = ?'
-        params.append(status)
-    
-    if severity:
-        query += ' AND severity = ?'
-        params.append(severity)
-    
-    if incident_type:
-        query += ' AND type = ?'
-        params.append(incident_type)
-    
-    query += ' ORDER BY created_at DESC'
-    
-    cursor.execute(query, params)
-    incidents = [dict(row) for row in cursor.fetchall()]
-    
-    # Get personnel and resources for each incident
-    for incident in incidents:
-        # Get assigned personnel
-        cursor.execute('''
-            SELECT name, role, status FROM personnel
-            WHERE assigned_incident_id = ?
-        ''', (incident['id'],))
-        incident['responders'] = [dict(row) for row in cursor.fetchall()]
-        
-        # Get assigned resources
-        cursor.execute('''
-            SELECT name, type, status FROM resources
-            WHERE assigned_incident_id = ?
-        ''', (incident['id'],))
-        incident['resources'] = [dict(row) for row in cursor.fetchall()]
-        
-        # Get attachments
-        cursor.execute('''
-            SELECT * FROM attachments
-            WHERE incident_id = ?
-            ORDER BY created_at DESC
-        ''', (incident['id'],))
-        incident['attachments'] = [dict(row) for row in cursor.fetchall()]
-        incident['attachments_count'] = len(incident['attachments'])
-        
-        # Format location
-        incident['location'] = {
-            'lat': incident['lat'],
-            'lng': incident['lng']
-        }
-    
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'incidents': incidents,
-        'count': len(incidents)
-    })
+    claims = current_user()
+    sql, params = "SELECT * FROM incidents WHERE 1=1", []
+    for field in ("status", "severity", "type", "trust_state"):
+        if request.args.get(field):
+            values = request.args.get(field).split(",")
+            sql += f" AND {field} IN ({','.join('?' * len(values))})"
+            params += values
+    if request.args.get("mine") == "1":
+        sql += " AND reported_by = ?"
+        params.append(claims["user_id"])
+    if claims["role"] == "citizen":
+        sql += f" AND ((status = 'active' AND trust_state IN ({','.join('?' * len(DISPATCHABLE_TRUST_STATES))})) OR reported_by = ?)"
+        params += [*DISPATCHABLE_TRUST_STATES, claims["user_id"]]
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    params.append(min(request.args.get("limit", 500, type=int), 2000))
+    with db() as conn:
+        incidents = [serialize.incident(r, claims) for r in conn.execute(sql, params)]
+        _attach_children(conn, incidents, claims)
+    return jsonify(success=True, incidents=incidents, count=len(incidents))
 
-@incidents_bp.route('/incidents/<int:incident_id>', methods=['GET'])
+
+@incidents_bp.route("/incidents/review-queue", methods=["GET"])
+@require_auth(STAFF)
+def review_queue():
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT * FROM incidents
+               WHERE status = 'active' AND dispatchable = 0
+                 AND trust_state IN ('pending','unverified','suspected_fraud')
+               ORDER BY CASE trust_state WHEN 'suspected_fraud' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END,
+                        CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+                        created_at ASC"""
+        ).fetchall()
+        incidents = [serialize.incident(r, current_user()) for r in rows]
+        _attach_children(conn, incidents, current_user())
+        for inc in incidents:
+            inc["verifications"] = [dict(v) for v in conn.execute(
+                "SELECT model, verdict, score, is_primary, created_at FROM verifications WHERE incident_id = ? ORDER BY id DESC",
+                (inc["id"],),
+            )]
+    return jsonify(success=True, incidents=incidents, count=len(incidents))
+
+
+@incidents_bp.route("/incidents/<int:incident_id>", methods=["GET"])
+@require_auth(ANY)
 def get_incident(incident_id):
-    """Get detailed incident information"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    cursor.execute('SELECT * FROM incidents WHERE id = ?', (incident_id,))
-    incident = cursor.fetchone()
-    
-    if not incident:
-        conn.close()
-        return jsonify({'success': False, 'error': 'Incident not found'}), 404
-    
-    incident = dict(incident)
-    
-    # Get personnel
-    cursor.execute('''
-        SELECT * FROM personnel
-        WHERE assigned_incident_id = ?
-    ''', (incident_id,))
-    incident['responders'] = [dict(row) for row in cursor.fetchall()]
-    
-    # Get resources
-    cursor.execute('''
-        SELECT * FROM resources
-        WHERE assigned_incident_id = ?
-    ''', (incident_id,))
-    incident['resources'] = [dict(row) for row in cursor.fetchall()]
-    
-    # Get timeline
-    cursor.execute('''
-        SELECT * FROM incident_timeline
-        WHERE incident_id = ?
-        ORDER BY created_at DESC
-    ''', (incident_id,))
-    incident['timeline'] = [dict(row) for row in cursor.fetchall()]
-    
-    # Get attachments
-    cursor.execute('''
-        SELECT * FROM attachments
-        WHERE incident_id = ?
-        ORDER BY created_at DESC
-    ''', (incident_id,))
-    incident['attachments'] = [dict(row) for row in cursor.fetchall()]
-    
-    # Get communications
-    cursor.execute('''
-        SELECT * FROM communications
-        WHERE incident_id = ?
-        ORDER BY created_at DESC
-        LIMIT 50
-    ''', (incident_id,))
-    incident['communications'] = [dict(row) for row in cursor.fetchall()]
-    
-    # Format location
-    incident['location'] = {
-        'lat': incident['lat'],
-        'lng': incident['lng']
-    }
-    
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'incident': incident
-    })
+    claims = current_user()
+    with db() as conn:
+        row = conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+        if not row or not _can_view(claims, row):
+            return _err("Incident not found", 404)
+        inc = serialize.incident(row, claims)
+        _attach_children(conn, [inc], claims)
+        if claims["role"] != "citizen":
+            inc["timeline"] = [dict(r) for r in conn.execute(
+                "SELECT * FROM incident_timeline WHERE incident_id = ? ORDER BY created_at DESC, id DESC", (incident_id,)
+            )]
+            inc["communications"] = [dict(r) for r in conn.execute(
+                "SELECT * FROM communications WHERE incident_id = ? ORDER BY created_at DESC LIMIT 50", (incident_id,)
+            )]
+            inc["assignments"] = [dict(r) for r in conn.execute(
+                """SELECT a.*, p.name AS personnel_name, p.role AS personnel_role FROM assignments a
+                   JOIN personnel p ON p.id = a.personnel_id WHERE a.incident_id = ? ORDER BY a.id""",
+                (incident_id,),
+            )]
+        if is_staff(claims):
+            inc["verifications"] = [dict(r) for r in conn.execute(
+                "SELECT * FROM verifications WHERE incident_id = ? ORDER BY id DESC", (incident_id,)
+            )]
+            inc["reports"] = [dict(r) for r in conn.execute(
+                "SELECT id, source, status, received_at FROM report_events WHERE incident_id = ? ORDER BY id", (incident_id,)
+            )]
+    return jsonify(success=True, incident=inc)
 
-@incidents_bp.route('/incidents', methods=['POST'])
+
+@incidents_bp.route("/incidents", methods=["POST"])
+@require_auth(ANY)
+@limiter.limit("20 per minute")
 def create_incident():
-    """Create a new incident"""
-    data = request.get_json()
-    
-    required_fields = ['title', 'type', 'severity', 'lat', 'lng']
-    for field in required_fields:
-        if field not in data:
-            return jsonify({'success': False, 'error': f'Missing required field: {field}'}), 400
-    
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Define severity ranking for upgrades
-    severity_rank = {'critical': 3, 'high': 2, 'medium': 1, 'low': 0}
-    
-    # 1. Search for potential duplicates (Active within last 24 hours)
-    cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
-    cursor.execute('''
-        SELECT id, lat, lng, report_count, severity FROM incidents 
-        WHERE type = ? AND status = 'active' AND created_at >= ?
-    ''', (data['type'], cutoff))
-    
-    active_incidents = [dict(row) for row in cursor.fetchall()]
-    
-    # Check for duplicates (within 500m)
-    duplicate_incident = None
-    for incident in active_incidents:
-        distance = calculate_distance(
-            data['lat'], data['lng'],
-            incident['lat'], incident['lng']
-        )
-        if distance <= 500:  # 500 meters threshold
-            duplicate_incident = incident
-            break
-            
-    if duplicate_incident:
-        # Increment report count
-        new_count = (duplicate_incident['report_count'] or 1) + 1
-        now = datetime.now().isoformat()
-        
-        # Determine if severity upgrade is needed
-        new_severity = data['severity']
-        old_severity = duplicate_incident['severity']
-        upgrade_needed = severity_rank.get(new_severity, 0) > severity_rank.get(old_severity, 0)
-        
-        update_query = '''
-            UPDATE incidents 
-            SET report_count = ?, updated_at = ?
-        '''
-        update_params = [new_count, now]
-        
-        timeline_desc = f'Additional report received. Total reports: {new_count}'
-        
-        if upgrade_needed:
-            update_query += ', severity = ?'
-            update_params.append(new_severity)
-            timeline_desc += f'. Severity upgraded from {old_severity.upper()} to {new_severity.upper()} based on new report.'
-            
-        update_query += ' WHERE id = ?'
-        update_params.append(duplicate_incident['id'])
-        
-        cursor.execute(update_query, update_params)
-        
-        # Add timeline event for duplicate/merged report
-        cursor.execute('''
-            INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-            VALUES (?, ?, ?, ?)
-        ''', (
-            duplicate_incident['id'], 
-            'duplicate_report', 
-            timeline_desc, 
-            'System'
-        ))
-        
-        conn.commit()
-        conn.close()
-        
-        return jsonify({
-            'success': True,
-            'incident_id': duplicate_incident['id'],
-            'message': 'Report merged with existing incident',
-            'is_duplicate': True,
-            'severity_upgraded': upgrade_needed
-        }), 200
-
-    now = datetime.now().isoformat()
-    cursor.execute('''
-        INSERT INTO incidents (
-            title, description, type, severity, status,
-            lat, lng, location_name, report_source, report_count,
-            created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-    ''', (
-        data['title'],
-        data.get('description', ''),
-        data['type'],
-        data['severity'],
-        data.get('status', 'active'),
-        data['lat'],
-        data['lng'],
-        data.get('location_name', ''),
-        data.get('report_source', 'web'),
-        now,
-        now
-    ))
-    
-    incident_id = cursor.lastrowid
-    
-    # Add timeline event
-    cursor.execute('''
-        INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-        VALUES (?, ?, ?, ?)
-    ''', (incident_id, 'incident_created', f'Incident reported: {data["title"]}', 'System'))
-    
-    conn.commit()
-    conn.close()
-    
-    # Broadcast notification
-    notification = broadcast_incident_notification(
-        incident_id,
-        f"New {data['severity'].upper()} Incident",
-        data['title'],
-        'critical' if data['severity'] == 'critical' else 'high'
-    )
-    
-    return jsonify({
-        'success': True,
-        'incident_id': incident_id,
-        'notification': notification
-    }), 201
-
-@incidents_bp.route('/incidents/<int:incident_id>', methods=['PUT'])
-def update_incident(incident_id):
-    """Update incident details"""
-    data = request.get_json()
-    
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Check if incident exists
-    cursor.execute('SELECT * FROM incidents WHERE id = ?', (incident_id,))
-    if not cursor.fetchone():
-        conn.close()
-        return jsonify({'success': False, 'error': 'Incident not found'}), 404
-    
-    # Build update query dynamically
-    update_fields = []
-    params = []
-    
-    allowed_fields = ['title', 'description', 'type', 'severity', 'status', 'lat', 'lng', 'location_name', 'victims_count']
-    for field in allowed_fields:
-        if field in data:
-            update_fields.append(f'{field} = ?')
-            params.append(data[field])
-    
-    if not update_fields:
-        conn.close()
-        return jsonify({'success': False, 'error': 'No fields to update'}), 400
-    
-    # Add updated_at
-    now = datetime.now().isoformat()
-    update_fields.append('updated_at = ?')
-    params.append(now)
-    
-    # If status is being updated to resolved, set resolved_at
-    if data.get('status') == 'resolved':
-        update_fields.append('resolved_at = ?')
-        params.append(now)
-    elif 'status' in data and data.get('status') != 'resolved':
-        # Optional: Clear resolved_at if status changes away from resolved
-        update_fields.append('resolved_at = NULL')
-    
-    # Add incident_id for WHERE clause
-    params.append(incident_id)
-    
-    query = f"UPDATE incidents SET {', '.join(update_fields)} WHERE id = ?"
-    cursor.execute(query, params)
-    
-    # Add timeline event
-    cursor.execute('''
-        INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-        VALUES (?, ?, ?, ?)
-    ''', (incident_id, 'incident_updated', f'Incident updated', 'System'))
-    
-    conn.commit()
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'incident_id': incident_id
-    })
-
-@incidents_bp.route('/incidents/<int:incident_id>/assign', methods=['POST'])
-def assign_resources(incident_id):
-    """Assign personnel and resources to incident"""
-    data = request.get_json()
-    
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Check if incident exists
-    cursor.execute('SELECT * FROM incidents WHERE id = ?', (incident_id,))
-    if not cursor.fetchone():
-        conn.close()
-        return jsonify({'success': False, 'error': 'Incident not found'}), 404
-    
-    assigned = {'personnel': [], 'resources': []}
-    
-    # Assign personnel
-    if 'personnel_ids' in data:
-        for personnel_id in data['personnel_ids']:
-            cursor.execute('''
-                UPDATE personnel
-                SET assigned_incident_id = ?, status = 'en-route', updated_at = ?
-                WHERE id = ?
-            ''', (incident_id, datetime.now().isoformat(), personnel_id))
-            assigned['personnel'].append(personnel_id)
-    
-    # Assign resources
-    if 'resource_ids' in data:
-        for resource_id in data['resource_ids']:
-            cursor.execute('''
-                UPDATE resources
-                SET assigned_incident_id = ?, status = 'en-route', updated_at = ?
-                WHERE id = ?
-            ''', (incident_id, datetime.now().isoformat(), resource_id))
-            assigned['resources'].append(resource_id)
-    
-    # Add timeline event
-    cursor.execute('''
-        INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-        VALUES (?, ?, ?, ?)
-    ''', (
-        incident_id,
-        'resources_assigned',
-        f'Assigned {len(assigned["personnel"])} personnel and {len(assigned["resources"])} resources',
-        'Dispatcher'
-    ))
-    
-    conn.commit()
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'assigned': assigned
-    })
-
-@incidents_bp.route('/incidents/<int:incident_id>/upload', methods=['POST'])
-def upload_attachment(incident_id):
-    """Upload file attachment to incident"""
-    if 'file' not in request.files:
-        return jsonify({'success': False, 'error': 'No file provided'}), 400
-    
-    file = request.files['file']
-    
-    # Save file
-    file_info = save_file(file, incident_id)
-    
-    if not file_info:
-        return jsonify({'success': False, 'error': 'Invalid file or file type not allowed'}), 400
-    
-    # Save to database
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    cursor.execute('''
-        INSERT INTO attachments (incident_id, filename, filepath, file_type, file_size)
-        VALUES (?, ?, ?, ?, ?)
-    ''', (
-        incident_id,
-        file_info['filename'],
-        file_info['filepath'],
-        file_info['file_type'],
-        file_info['file_size']
-    ))
-    
-    attachment_id = cursor.lastrowid
-    
-    # Trigger AI Verification in background if it's an image
-    if file_info['file_type'] == 'image':
-        def run_verification(inc_id, photo_path):
-            incident_type = None
-            incident_desc = None
-            
-            # Step 1: Get incident data and close connection immediately
-            with get_db_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute('SELECT type, description FROM incidents WHERE id = ?', (inc_id,))
-                incident = cursor.fetchone()
-                if incident:
-                    incident_type = incident['type']
-                    incident_desc = incident['description'] or "No description provided"
-            
-            if not incident_type:
-                return
-
-            # Step 2: Call AI (This is the slow part, no DB connection held)
-            print(f"🤖 AI: Starting verification for incident {inc_id}...")
-            result = ai_handler.verify_incident_photo(photo_path, incident_type, incident_desc)
-            
-            # Step 3: Re-open connection to save results (with retry)
-            import time
-            import random
-            max_retries = 5
-            for attempt in range(max_retries):
-                try:
-                    with get_db_connection() as conn:
-                        # Explicitly begin transaction
-                        conn.execute('BEGIN IMMEDIATE')
-                        cursor = conn.cursor()
-                        # Update incident with verification results
-                        cursor.execute('''
-                            UPDATE incidents 
-                            SET is_verified = ?, verification_score = ?, ai_analysis = ?, updated_at = CURRENT_TIMESTAMP
-                            WHERE id = ?
-                        ''', (
-                            result['is_verified'], # Now an integer: 1, 0, or -1
-                            result['confidence_score'],
-                            result['analysis'],
-                            inc_id
-                        ))
-                        
-                        # Add timeline event
-                        status_map = {1: "VERIFIED", 0: "UNVERIFIED", -1: "FAKE/FRAUD"}
-                        verification_status = status_map.get(result['is_verified'], "UNKNOWN")
-                        
-                        cursor.execute('''
-                            INSERT INTO incident_timeline (incident_id, event_type, description, user_name, metadata)
-                            VALUES (?, ?, ?, ?, ?)
-                        ''', (
-                            inc_id,
-                            'ai_verification',
-                            f"AI Verification Result: {verification_status} (Score: {result['confidence_score']}%)",
-                            'Gemini Flash',
-                            result['analysis']
-                        ))
-                        conn.commit()
-                        print(f"✅ AI Verification saved successfully on attempt {attempt + 1}")
-                        break # Success!
-                except Exception as db_err:
-                    # Check if it's a lock error
-                    if 'locked' in str(db_err) and attempt < max_retries - 1:
-                        wait_time = (0.5 * (2 ** attempt)) + (random.random() * 0.2)
-                        print(f"⚠️ DB Locked. Retrying in {wait_time:.2f}s... (Attempt {attempt + 1}/{max_retries})")
-                        time.sleep(wait_time)
-                    else:
-                        print(f"🤖 DB Error saving verification: {db_err}")
-                        break
-            else:
-                print(f"🤖 AI Error: {result.get('error')}")
-
-        # Start verification in a separate thread to not block the response
-        full_photo_path = os.path.join(Config.BASE_DIR, file_info['filepath'])
-        threading.Thread(target=run_verification, args=(incident_id, full_photo_path)).start()
-
-    # Add timeline event for the upload itself
-    cursor.execute('''
-        INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-        VALUES (?, ?, ?, ?)
-    ''', (incident_id, 'attachment_added', f'File uploaded: {file_info["filename"]}', 'User'))
-    
-    conn.commit()
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'attachment_id': attachment_id,
-        'file_info': file_info
-    }), 201
-
-@incidents_bp.route('/incidents/<int:incident_id>/timeline', methods=['GET'])
-def get_incident_timeline(incident_id):
-    """Get incident timeline/history"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    cursor.execute('''
-        SELECT * FROM incident_timeline
-        WHERE incident_id = ?
-        ORDER BY created_at DESC
-    ''', (incident_id,))
-    
-    timeline = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'timeline': timeline,
-        'count': len(timeline)
-    })
-
-@incidents_bp.route('/incidents/<int:incident_id>/timeline', methods=['POST'])
-def add_timeline_event(incident_id):
-    """Add event to incident timeline"""
-    data = request.get_json()
-    
-    required_fields = ['event_type', 'description']
-    for field in required_fields:
-        if field not in data:
-            return jsonify({'success': False, 'error': f'Missing required field: {field}'}), 400
-    
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    now = datetime.now().isoformat()
-    cursor.execute('''
-        INSERT INTO incident_timeline (incident_id, event_type, description, user_name, metadata, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-    ''', (
-        incident_id,
-        data['event_type'],
-        data['description'],
-        data.get('user_name', 'System'),
-        data.get('metadata', ''),
-        now
-    ))
-    
-    timeline_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'timeline_id': timeline_id
-    }), 201
-
-@incidents_bp.route('/incidents/<int:incident_id>/resolve', methods=['POST'])
-def resolve_incident(incident_id):
-    """Resolve or cancel incident and release all assigned resources with broadcasts"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # 1. Verify incident exists
-    cursor.execute('SELECT * FROM incidents WHERE id = ?', (incident_id,))
-    incident = cursor.fetchone()
-    if not incident:
-        conn.close()
-        return jsonify({'success': False, 'error': 'Incident not found'}), 404
-        
-    incident_dict = dict(incident)
-    
+    claims = current_user()
+    data = request.get_json(silent=True) or {}
+    for field in ("type", "severity", "lat", "lng"):
+        if data.get(field) in (None, ""):
+            return _err(f"Missing required field: {field}")
+    source = "dispatcher" if is_staff(claims) else "web"
     try:
-        data = request.get_json() or {}
-        confirm = data.get('confirm', False)
-        action = data.get('action', 'resolve')  # 'resolve' or 'cancel'
-        reason = data.get('reason', '')
-        
-        # If not confirmed and not explicit cancel, set to pending_review
-        if not confirm and action != 'cancel':
-            now = datetime.now().isoformat()
-            cursor.execute('''
-                UPDATE incidents 
-                SET status = 'pending_review', updated_at = ?
-                WHERE id = ?
-            ''', (now, incident_id))
-            
-            # Add Timeline Event
-            cursor.execute('''
-                INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-                VALUES (?, ?, ?, ?)
-            ''', (
-                incident_id, 
-                'resolution_submitted', 
-                'Incident submitted for resolution. Review required.', 
-                'Responder'
-            ))
-            
-            conn.commit()
-            
-            if hasattr(current_app, 'broadcast_event'):
-                current_app.broadcast_event('incident_updated', {
-                    'incident_id': incident_id,
-                    'status': 'pending_review',
-                    'title': incident_dict['title']
-                })
-            
-            return jsonify({
-                'success': True,
-                'message': 'Incident submitted for review',
-                'status': 'pending_review',
-                'released_personnel': 0,
-                'released_resources': 0
-            })
+        result = ingest_report(
+            source=source,
+            title=data.get("title"),
+            type=data["type"],
+            severity=data["severity"],
+            lat=data["lat"],
+            lng=data["lng"],
+            description=data.get("description", ""),
+            location_name=data.get("location_name", ""),
+            victims_count=data.get("victims_count") or 0,
+            reporter_id=claims["user_id"],
+            external_id=data.get("client_id"),
+            payload={k: data.get(k) for k in ("title", "type", "severity", "lat", "lng", "client_id")},
+        )
+    except IngestValidationError as exc:
+        return _err(str(exc))
+    body = {"success": True, **result.as_dict()}
+    body["message"] = {
+        "created": "Incident created",
+        "merged": "Report merged with existing incident",
+        "duplicate": "Report already received",
+    }[result.status]
+    return jsonify(body), 201 if result.status == "created" else 200
 
-        # 2. Determine target status
-        target_status = 'cancelled' if action == 'cancel' else 'resolved'
-        now = datetime.now().isoformat()
-        cursor.execute('''
-            UPDATE incidents 
-            SET status = ?, updated_at = ?, resolved_at = ?
-            WHERE id = ?
-        ''', (target_status, now, now, incident_id))
-        
-        # 3. Fetch assigned personnel before releasing so we can notify them
-        cursor.execute('SELECT id, user_id, name FROM personnel WHERE assigned_incident_id = ?', (incident_id,))
-        assigned_personnel = [dict(row) for row in cursor.fetchall()]
-        
-        # 4. Release Personnel
-        cursor.execute('''
-            UPDATE personnel
-            SET status = 'available', assigned_incident_id = NULL, updated_at = ?
-            WHERE assigned_incident_id = ?
-        ''', (now, incident_id))
-        affected_personnel = cursor.rowcount
-        
-        # 5. Release Resources
-        cursor.execute('''
-            UPDATE resources
-            SET status = 'available', assigned_incident_id = NULL, updated_at = ?
-            WHERE assigned_incident_id = ?
-        ''', (now, incident_id))
-        affected_resources = cursor.rowcount
-        
-        # 6. Add Timeline Event
-        action_title = 'Resolved' if target_status == 'resolved' else 'Cancelled'
-        timeline_desc = f'Incident {action_title.lower()} by Command Dispatch. Released {affected_personnel} personnel and {affected_resources} resources.'
-        if reason:
-            timeline_desc += f' Reason: {reason}'
-            
-        cursor.execute('''
-            INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-            VALUES (?, ?, ?, ?)
-        ''', (
-            incident_id, 
-            f'incident_{target_status}', 
-            timeline_desc, 
-            'Command Dispatcher'
-        ))
-        
-        # 7. Add System Communication Notice
-        sys_msg = f"Incident #{incident_id} ({incident_dict['title']}) has been marked as {action_title.upper()} by Command Dispatch."
-        if reason:
-            sys_msg += f" Note: {reason}"
-        cursor.execute('''
-            INSERT INTO communications (incident_id, sender_id, sender_name, message, type)
-            VALUES (?, NULL, 'Command Dispatch', ?, 'system')
-        ''', (incident_id, sys_msg))
-        
+
+@incidents_bp.route("/incidents/<int:incident_id>", methods=["PUT"])
+@require_auth(STAFF)
+def update_incident(incident_id):
+    data = request.get_json(silent=True) or {}
+    if data.get("status") in CLOSED:
+        return _close(incident_id, "cancel" if data["status"] == "cancelled" else "resolve", data.get("reason", ""))
+    fields, params = [], []
+    for f in EDITABLE:
+        if f in data:
+            if f == "severity" and data[f] not in SEVERITIES:
+                return _err("invalid severity")
+            if f == "type" and data[f] not in INCIDENT_TYPES:
+                return _err("invalid type")
+            fields.append(f"{f} = ?")
+            params.append(data[f])
+    if data.get("status") in ("active", "pending_review"):
+        fields += ["status = ?", "resolved_at = NULL"]
+        params.append(data["status"])
+    if not fields:
+        return _err("No fields to update")
+    claims = current_user()
+    with write_txn() as conn:
+        if not conn.execute("SELECT 1 FROM incidents WHERE id = ?", (incident_id,)).fetchone():
+            return _err("Incident not found", 404)
+        conn.execute(
+            f"UPDATE incidents SET {', '.join(fields)}, updated_at = ? WHERE id = ?", (*params, utcnow_iso(), incident_id)
+        )
+        conn.execute(
+            "INSERT INTO incident_timeline (incident_id, event_type, description, user_id, user_name, metadata) VALUES (?, 'incident_updated', ?, ?, ?, ?)",
+            (incident_id, f"Updated: {', '.join(k for k in data if k in EDITABLE or k == 'status')}",
+             claims["user_id"], claims["name"], json.dumps({k: data[k] for k in data if k in EDITABLE or k == "status"})),
+        )
+        trust.recompute(conn, incident_id)
+    realtime.emit("incident_updated", {"incident_id": incident_id, "type": "edit", "data": data}, audience="ops")
+    return jsonify(success=True, incident_id=incident_id)
+
+
+@incidents_bp.route("/incidents/<int:incident_id>/assign", methods=["POST"])
+@require_auth(STAFF)
+def assign_resources(incident_id):
+    data = request.get_json(silent=True) or {}
+    claims = current_user()
+    personnel_ids = [int(x) for x in data.get("personnel_ids", [])]
+    resource_ids = [int(x) for x in data.get("resource_ids", [])]
+    try:
+        with write_txn() as conn:
+            created, events = (assignments.create(conn, incident_id, personnel_ids, "dispatcher", actor=claims)
+                               if personnel_ids else ([], []))
+            busy = []
+            for rid in resource_ids:
+                r = conn.execute("SELECT * FROM resources WHERE id = ?", (rid,)).fetchone()
+                if not r or r["status"] != "available" or r["assigned_incident_id"] is not None:
+                    busy.append({"resource_id": rid, "status": r["status"] if r else "not found"})
+            if busy:
+                raise assignments.AssignmentConflict("some resources are not available", busy)
+            now = utcnow_iso()
+            for rid in resource_ids:
+                conn.execute(
+                    "UPDATE resources SET assigned_incident_id = ?, status = 'deployed', updated_at = ? WHERE id = ?",
+                    (incident_id, now, rid),
+                )
+            if resource_ids:
+                conn.execute(
+                    "INSERT INTO incident_timeline (incident_id, event_type, description, user_id, user_name) VALUES (?, 'resources_assigned', ?, ?, ?)",
+                    (incident_id, f"Assigned {len(resource_ids)} resources", claims["user_id"], claims["name"]),
+                )
+    except assignments.AssignmentConflict as exc:
+        return _err(str(exc), 409, conflicts=exc.conflicts)
+    except assignments.AssignmentError as exc:
+        return _err(str(exc), 404 if "not found" in str(exc) else 400)
+    for name, payload in events:
+        realtime.emit(name, payload, audience="ops")
+    if resource_ids:
+        realtime.emit("resource_updated", {"incident_id": incident_id, "resource_ids": resource_ids}, audience="all")
+    return jsonify(success=True, assignment_ids=created,
+                   assigned={"personnel": personnel_ids, "resources": resource_ids})
+
+
+@incidents_bp.route("/incidents/<int:incident_id>/upload", methods=["POST"])
+@require_auth(ANY)
+@limiter.limit("30 per minute")
+def upload_attachment(incident_id):
+    claims = current_user()
+    if "file" not in request.files:
+        return _err("No file provided")
+    with db() as conn:
+        inc = conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+    if not inc:
+        return _err("Incident not found", 404)
+    if claims["role"] == "citizen" and inc["reported_by"] != claims["user_id"]:
+        return _err("You can only add photos to your own reports", 403)
+    try:
+        info = save_file(request.files["file"], incident_id)
+    except UploadRejected as exc:
+        return _err(str(exc))
+    with write_txn() as conn:
+        cur = conn.execute(
+            """INSERT INTO attachments (incident_id, filename, filepath, file_type, file_size, uploaded_by, sha256, phash, exif_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (incident_id, info["filename"], info["filepath"], info["file_type"], info["file_size"],
+             claims["user_id"], info["sha256"], info["phash"], info["exif_json"]),
+        )
+        attachment_id = cur.lastrowid
+        if info["file_type"] == "image":
+            jobs.enqueue(conn, "verify_attachment", {"attachment_id": attachment_id})
+        conn.execute(
+            "INSERT INTO incident_timeline (incident_id, event_type, description, user_id, user_name) VALUES (?, 'attachment_added', ?, ?, ?)",
+            (incident_id, f"{info['file_type'].title()} uploaded", claims["user_id"], claims["name"]),
+        )
+        trust.recompute(conn, incident_id)  # a photo removes the no-photo P0 shortcut until verified
+        row = conn.execute("SELECT * FROM attachments WHERE id = ?", (attachment_id,)).fetchone()
+    realtime.emit("incident_updated", {"incident_id": incident_id, "type": "attachment"}, audience="ops")
+    att = serialize.attachment(row)
+    return jsonify(success=True, attachment_id=attachment_id, file_info=att, attachment=att,
+                   verification="queued" if info["file_type"] == "image" else "skipped"), 201
+
+
+@incidents_bp.route("/incidents/<int:incident_id>/timeline", methods=["GET"])
+@require_auth(OPS)
+def get_incident_timeline(incident_id):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM incident_timeline WHERE incident_id = ? ORDER BY created_at DESC, id DESC", (incident_id,)
+        ).fetchall()
+    timeline = [dict(r) for r in rows]
+    return jsonify(success=True, timeline=timeline, count=len(timeline))
+
+
+@incidents_bp.route("/incidents/<int:incident_id>/timeline", methods=["POST"])
+@require_auth(OPS)
+def add_timeline_event(incident_id):
+    data = request.get_json(silent=True) or {}
+    for field in ("event_type", "description"):
+        if not data.get(field):
+            return _err(f"Missing required field: {field}")
+    claims = current_user()
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM incidents WHERE id = ?", (incident_id,)).fetchone():
+            return _err("Incident not found", 404)
+        cur = conn.execute(
+            "INSERT INTO incident_timeline (incident_id, event_type, description, user_id, user_name, metadata) VALUES (?, ?, ?, ?, ?, ?)",
+            (incident_id, str(data["event_type"])[:64], str(data["description"])[:2000], claims["user_id"],
+             claims["name"], json.dumps(data.get("metadata")) if data.get("metadata") is not None else None),
+        )
         conn.commit()
-        
-        # 8. Broadcast Real-time WebSocket Notifications
-        if hasattr(current_app, 'broadcast_event'):
-            # Broadcast incident update (to update all map & dashboard cards)
-            current_app.broadcast_event('incident_updated', {
-                'incident_id': incident_id,
-                'status': target_status,
-                'title': incident_dict['title'],
-                'action': target_status
-            })
-            
-            # Broadcast specific resolution/cancellation event
-            current_app.broadcast_event('incident_resolved', {
-                'incident_id': incident_id,
-                'status': target_status,
-                'title': incident_dict['title'],
-                'action': target_status,
-                'message': sys_msg,
-                'reporter_id': incident_dict.get('reported_by'),
-                'released_personnel': affected_personnel,
-                'released_resources': affected_resources
-            })
-            
-            # Notify each responder that they have been released and returned to available
-            for p in assigned_personnel:
-                current_app.broadcast_event('personnel_status_updated', {
-                    'personnel_id': p['id'],
-                    'user_id': p.get('user_id'),
-                    'status': 'available',
-                    'assigned_incident_id': None,
-                    'incident_id': incident_id,
-                    'message': f"Incident #{incident_id} was {target_status}. You are now back on standby/available."
-                })
-                
-            # Broadcast comms message
-            current_app.broadcast_event('communication_received', {
-                'incident_id': incident_id,
-                'sender_name': 'Command Dispatch',
-                'message': sys_msg,
-                'type': 'system'
-            })
-        
-        return jsonify({
-            'success': True,
-            'message': f'Incident {target_status} successfully',
-            'status': target_status,
-            'released_personnel': affected_personnel,
-            'released_resources': affected_resources
-        })
-        
-    except Exception as e:
-        conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 500
-    finally:
-        conn.close()
+    return jsonify(success=True, timeline_id=cur.lastrowid), 201
+
+
+@incidents_bp.route("/incidents/<int:incident_id>/trust", methods=["POST"])
+@require_auth(STAFF)
+def set_trust(incident_id):
+    """Dispatcher confirm / reject from the review queue."""
+    data = request.get_json(silent=True) or {}
+    decision = data.get("decision")
+    if decision not in ("confirm", "reject"):
+        return _err("decision must be 'confirm' or 'reject'")
+    claims = current_user()
+    reason = (data.get("reason") or "").strip()
+    with write_txn() as conn:
+        if not conn.execute("SELECT 1 FROM incidents WHERE id = ?", (incident_id,)).fetchone():
+            return _err("Incident not found", 404)
+        conn.execute(
+            "UPDATE incidents SET trust_override = ?, updated_at = ? WHERE id = ?",
+            ("confirmed" if decision == "confirm" else "rejected", utcnow_iso(), incident_id),
+        )
+        conn.execute(
+            "INSERT INTO incident_timeline (incident_id, event_type, description, user_id, user_name, metadata) VALUES (?, ?, ?, ?, ?, ?)",
+            (incident_id, f"dispatcher_{decision}", f"Dispatcher {decision}ed the report" + (f": {reason}" if reason else ""),
+             claims["user_id"], claims["name"], json.dumps({"decision": decision, "reason": reason})),
+        )
+        _, state, dispatchable = trust.recompute(conn, incident_id)
+    if decision == "reject":
+        _close(incident_id, "cancel", reason or "Rejected as false report")
+    realtime.emit("incident_updated", {"incident_id": incident_id, "type": "trust", "trust_state": state,
+                                       "dispatchable": dispatchable}, audience="ops")
+    return jsonify(success=True, incident_id=incident_id, trust_state=state, dispatchable=dispatchable)
+
+
+@incidents_bp.route("/incidents/<int:incident_id>/verifications", methods=["GET"])
+@require_auth(STAFF)
+def get_verifications(incident_id):
+    with db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM verifications WHERE incident_id = ? ORDER BY id DESC", (incident_id,)
+        )]
+    return jsonify(success=True, verifications=rows, count=len(rows))
+
+
+@incidents_bp.route("/incidents/<int:incident_id>/resolve", methods=["POST"])
+@require_auth(OPS)
+def resolve_incident(incident_id):
+    data = request.get_json(silent=True) or {}
+    claims = current_user()
+    action = data.get("action", "resolve")
+    if action not in ("resolve", "cancel"):
+        return _err("action must be resolve or cancel")
+    if not is_staff(claims):
+        if action == "cancel":
+            return _err("only dispatch can cancel an incident", 403)
+        return _submit_for_review(incident_id, claims)
+    if not data.get("confirm", False) and action != "cancel":
+        return _submit_for_review(incident_id, claims)
+    return _close(incident_id, action, data.get("reason", ""))
+
+
+def _submit_for_review(incident_id, claims):
+    with write_txn() as conn:
+        inc = conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+        if not inc:
+            return _err("Incident not found", 404)
+        if inc["status"] in CLOSED:
+            return _err(f"incident already {inc['status']}", 409)
+        conn.execute("UPDATE incidents SET status = 'pending_review', updated_at = ? WHERE id = ?", (utcnow_iso(), incident_id))
+        conn.execute(
+            "INSERT INTO incident_timeline (incident_id, event_type, description, user_id, user_name) VALUES (?, 'resolution_submitted', 'Submitted for resolution. Dispatcher review required.', ?, ?)",
+            (incident_id, claims["user_id"], claims["name"]),
+        )
+    realtime.emit("incident_updated", {"incident_id": incident_id, "status": "pending_review", "title": inc["title"]}, audience="ops")
+    return jsonify(success=True, message="Incident submitted for review", status="pending_review",
+                   released_personnel=0, released_resources=0)
+
+
+def _close(incident_id, action, reason):
+    claims = current_user()
+    target = "cancelled" if action == "cancel" else "resolved"
+    with write_txn() as conn:
+        inc = conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+        if not inc:
+            return _err("Incident not found", 404)
+        now = utcnow_iso()
+        conn.execute("UPDATE incidents SET status = ?, updated_at = ?, resolved_at = ? WHERE id = ?", (target, now, now, incident_id))
+        events = assignments.cancel_all_for_incident(conn, incident_id, actor=claims)
+        # Units completed in the old flow may still point at the incident: release them too.
+        released = conn.execute(
+            "UPDATE personnel SET status = 'available', assigned_incident_id = NULL, updated_at = ? WHERE assigned_incident_id = ?",
+            (now, incident_id),
+        ).rowcount + len([e for e in events if e[0] == "assignment_updated"])
+        res = conn.execute(
+            "UPDATE resources SET status = 'available', assigned_incident_id = NULL, updated_at = ? WHERE assigned_incident_id = ?",
+            (now, incident_id),
+        ).rowcount
+        label = "resolved" if target == "resolved" else "cancelled"
+        desc = f"Incident {label} by {claims['name'] if claims else 'Dispatch'}." + (f" Reason: {reason}" if reason else "")
+        conn.execute(
+            "INSERT INTO incident_timeline (incident_id, event_type, description, user_id, user_name) VALUES (?, ?, ?, ?, ?)",
+            (incident_id, f"incident_{target}", desc, claims["user_id"] if claims else None, claims["name"] if claims else "System"),
+        )
+        msg = f"Incident #{incident_id} ({inc['title']}) has been marked {label.upper()} by Command Dispatch." + (f" Note: {reason}" if reason else "")
+        conn.execute(
+            "INSERT INTO communications (incident_id, sender_name, message, type) VALUES (?, 'Command Dispatch', ?, 'system')",
+            (incident_id, msg),
+        )
+    for name, payload in events:
+        realtime.emit(name, payload, audience="ops")
+    realtime.emit("incident_updated", {"incident_id": incident_id, "status": target, "title": inc["title"], "action": target}, audience="all")
+    realtime.emit("incident_resolved", {"incident_id": incident_id, "status": target, "title": inc["title"], "action": target,
+                                        "message": msg, "reporter_id": inc["reported_by"],
+                                        "released_personnel": released, "released_resources": res}, audience="all")
+    realtime.emit("communication_received", {"incident_id": incident_id, "sender_name": "Command Dispatch",
+                                             "message": msg, "type": "system"}, audience="ops")
+    return jsonify(success=True, message=f"Incident {target}", status=target,
+                   released_personnel=released, released_resources=res)

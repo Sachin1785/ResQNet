@@ -1,0 +1,97 @@
+openapi: 3.0.3
+info:
+  title: ResQNet SOS Mesh gateway API
+  version: 1.0.0
+  description: |
+    Upload of DTN bundles collected over the Bluetooth SOS mesh by a gateway phone.
+    Requests are signed with the device secret issued by POST /api/mesh/devices.
+servers:
+  - url: https://localhost/api
+paths:
+  /mesh/sync:
+    post:
+      summary: Upload a batch of bundles (idempotent per msg_id)
+      parameters:
+        - { in: header, name: X-Device-Id, required: true, schema: { type: string } }
+        - { in: header, name: X-Timestamp, required: true, schema: { type: integer }, description: Unix seconds, within 300 s of server time }
+        - in: header
+          name: X-Signature
+          required: true
+          schema: { type: string }
+          description: hex(HMAC_SHA256(device_secret, "<X-Timestamp>." + raw request body))
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bundles]
+              properties:
+                gateway_id: { type: string }
+                sent_at: { type: string, format: date-time }
+                bundles:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items: { $ref: "#/components/schemas/Bundle" }
+      responses:
+        "200":
+          description: Per-bundle acknowledgements
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  gateway_id: { type: string }
+                  acks:
+                    type: array
+                    items: { $ref: "#/components/schemas/Ack" }
+                  summary:
+                    type: object
+                    additionalProperties: { type: integer }
+        "400": { description: bundles missing or not a list }
+        "401": { description: missing/invalid signature, unknown device, or timestamp skew }
+        "413": { description: more than 500 bundles }
+  /sosmesh:
+    post:
+      summary: Legacy single SOS message (compatibility shim, same signature)
+      responses:
+        "201": { description: created }
+        "200": { description: merged or already_exists }
+  /mesh/devices:
+    post:
+      summary: Register a gateway phone (dispatcher token). Returns the device secret once.
+      security: [{ bearer: [] }]
+      responses:
+        "201": { description: "{device_id, secret}" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Bundle:
+      type: object
+      required: [msg_id, origin_ts, lat, lng]
+      properties:
+        msg_id: { type: string, maxLength: 100 }
+        priority: { type: string, enum: [P0, P1, P2], default: P0 }
+        origin_ts: { oneOf: [{ type: string }, { type: number }] }
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+        type: { type: string, default: other }
+        severity: { type: string, enum: [low, medium, high, critical] }
+        name: { type: string, maxLength: 100 }
+        text: { type: string, maxLength: 1000 }
+        hop_count: { type: integer, minimum: 0, maximum: 64 }
+        ttl: { type: integer, minimum: 0, maximum: 64 }
+        origin_device_id: { type: string }
+        payload_hash:
+          type: string
+          description: sha256("{msg_id}|{lat:.6f}|{lng:.6f}|{type}|{origin_ts}"); rejected if it does not match
+    Ack:
+      type: object
+      properties:
+        msg_id: { type: string }
+        status: { type: string, enum: [stored, merged, duplicate, rejected] }
+        incident_id: { type: integer, nullable: true }
+        reason: { type: string }

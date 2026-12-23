@@ -6,10 +6,11 @@ import MissionHeader from "@/components/mission-header"
 import MissionBriefing from "@/components/mission-briefing"
 import StatusBar from "@/components/status-bar"
 import ActionButtons from "@/components/action-buttons"
-import { incidentsAPI, personnelAPI } from "@/lib/api"
+import { assignmentsAPI, incidentsAPI, personnelAPI } from "@/lib/api"
+import { getSession } from "@/lib/auth"
 import { useWebSocket } from "@/hooks/use-websocket"
 import { useToast } from "@/hooks/use-toast"
-import { Loader2 } from "lucide-react"
+import { Check, Loader2, X } from "lucide-react"
 
 export default function MissionView() {
     const [activeIncident, setActiveIncident] = useState<any>(null)
@@ -24,6 +25,8 @@ export default function MissionView() {
     const [missionExpanded, setMissionExpanded] = useState(false)
     const [currentUser, setCurrentUser] = useState<any>(null)
     const [personnelId, setPersonnelId] = useState<number | null>(null)
+    const [assignment, setAssignment] = useState<any>(null)
+    const [acting, setActing] = useState(false)
     const { toast } = useToast()
 
     const { on, off, isConnected } = useWebSocket({
@@ -33,11 +36,8 @@ export default function MissionView() {
 
     // Load current user from localStorage
     useEffect(() => {
-        const userStr = localStorage.getItem('currentUser')
-        if (userStr) {
-            const user = JSON.parse(userStr)
-            setCurrentUser(user)
-        }
+        const user = getSession()?.user
+        if (user) setCurrentUser(user)
     }, [])
 
     const fetchActiveMission = async () => {
@@ -54,6 +54,7 @@ export default function MissionView() {
             if (pResponse.success) {
                 const person = pResponse.personnel
                 setPersonnelId(person.id)
+                setAssignment(person.assignment || null)
 
                 // Map backend status to UI status
                 if (person.status === 'on-scene') setStatus('arrived')
@@ -110,6 +111,15 @@ export default function MissionView() {
             fetchActiveMission()
         }
 
+        const handleGeofence = (data: any) => {
+            toast({ title: `Entering ${data.zone_type} zone`, description: `${data.zone_name}: proceed with caution.`, variant: "destructive" })
+        }
+        const handleProximity = (data: any) => {
+            toast({ title: "Critical incident nearby", description: `#${data.incident_id} ${data.title} (${data.type})` })
+        }
+        on('geofence_alert', handleGeofence)
+        on('proximity_alert', handleProximity)
+        on('assignment_updated', refresh)
         on('incident_updated', refresh)
         on('incident_created', refresh)
         on('personnel_assigned', refresh)
@@ -117,6 +127,9 @@ export default function MissionView() {
         on('personnel_status_updated', handlePersonnelStatusUpdate)
 
         return () => {
+            off('geofence_alert', handleGeofence)
+            off('proximity_alert', handleProximity)
+            off('assignment_updated', refresh)
             off('incident_updated', refresh)
             off('incident_created', refresh)
             off('personnel_assigned', refresh)
@@ -131,39 +144,57 @@ export default function MissionView() {
         }
     }
 
+    // Status buttons drive the assignment lifecycle. "Complete" completes the assignment, which
+    // sends the incident to dispatcher review instead of freeing the unit for re-dispatch.
     const handleStatusChange = async (newStatus: "en-route" | "arrived" | "complete") => {
-        let currentPersonnelId = personnelId
-
-        if (!currentPersonnelId && currentUser) {
-            try {
-                const pResponse = await personnelAPI.getByUserId(currentUser.id)
-                if (pResponse.success) {
-                    currentPersonnelId = pResponse.personnel.id
-                    setPersonnelId(currentPersonnelId)
-                }
-            } catch (e) {
-                console.error("Could not find personnel record")
-                return
-            }
+        if (!assignment) {
+            await fetchActiveMission()
+            return
         }
-
-        if (!currentPersonnelId) return
-
+        const action = newStatus === "arrived" ? "on-scene" : newStatus === "complete" ? "complete" : "en-route"
         try {
-            // Map UI status to backend status
-            const backendStatus = newStatus === 'arrived' ? 'on-scene' :
-                newStatus === 'en-route' ? 'en-route' : 'available'
-
-            setStatus(newStatus)
-            await personnelAPI.updateStatus(currentPersonnelId, backendStatus)
-
-            if (newStatus === 'complete') {
-                // Clear active incident and go back to discovery or show summary
-                setActiveIncident(null)
-                alert("Mission completed successfully!")
+            setActing(true)
+            if (assignment.state === "dispatched" && action !== "en-route") {
+                await assignmentsAPI.action(assignment.id, "accept")
             }
-        } catch (error) {
-            console.error("Failed to update status:", error)
+            await assignmentsAPI.action(assignment.id, action)
+            setStatus(newStatus)
+            if (newStatus === "complete") {
+                toast({ title: "Mission complete", description: "Dispatch will review and close the incident." })
+                setActiveIncident(null)
+                setAssignment(null)
+            } else {
+                fetchActiveMission()
+            }
+        } catch (error: any) {
+            toast({ title: "Could not update status", description: error?.message || "Try again", variant: "destructive" })
+        } finally {
+            setActing(false)
+        }
+    }
+
+    const handleAccept = async () => {
+        if (!assignment) return
+        setActing(true)
+        try {
+            await assignmentsAPI.action(assignment.id, "accept")
+            await fetchActiveMission()
+        } finally {
+            setActing(false)
+        }
+    }
+
+    const handleDecline = async () => {
+        if (!assignment) return
+        const reason = prompt("Why can't you take this mission? (vehicle issue, too far, off shift...)") || "declined"
+        setActing(true)
+        try {
+            await assignmentsAPI.action(assignment.id, "decline", reason)
+            toast({ title: "Mission declined", description: "Dispatch has been notified." })
+            setActiveIncident(null)
+            setAssignment(null)
+        } finally {
+            setActing(false)
         }
     }
 
@@ -214,6 +245,20 @@ export default function MissionView() {
             <div className="flex-shrink-0 z-40">
                 <MissionHeader status={status} activeIncident={activeIncident} />
             </div>
+
+            {assignment?.state === "dispatched" && (
+                <div className="flex-shrink-0 z-40 mx-2 my-2 rounded-xl border border-amber-500/60 bg-amber-500/10 p-3">
+                    <div className="text-sm font-semibold mb-2">New dispatch: incident #{activeIncident.id}. Accept?</div>
+                    <div className="flex gap-2">
+                        <button disabled={acting} onClick={handleAccept} className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-emerald-600 text-white py-2 text-sm font-medium disabled:opacity-50">
+                            <Check className="w-4 h-4" /> Accept
+                        </button>
+                        <button disabled={acting} onClick={handleDecline} className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-red-600 text-white py-2 text-sm font-medium disabled:opacity-50">
+                            <X className="w-4 h-4" /> Decline
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* Map section - takes remaining space above bottom sheet */}
             <div className="relative w-full flex-1 overflow-hidden">

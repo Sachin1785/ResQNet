@@ -3,12 +3,9 @@
 import { useState, useEffect } from "react"
 import { Users, Truck, Radio, MessageSquare, Wifi, Smartphone, CheckCircle, CheckCircle2, Ban, AlertCircle, Image as ImageIcon, X, ZoomIn, Loader2 } from "lucide-react"
 import { incidentsAPI } from "@/lib/api"
+import { uploadUrl } from "@/lib/auth"
 
-const SERVER_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api').replace(/\/api$/, '')
-function getImageUrl(filepath: string) {
-  if (filepath.startsWith('http')) return filepath
-  return `${SERVER_BASE}/${filepath}`
-}
+
 
 interface IncidentDetailViewProps {
   incident: {
@@ -237,7 +234,7 @@ export default function IncidentDetailView({ incident, onConfirmResolution }: In
                 onClick={() => setLightboxImg(att)}
                 className="group relative aspect-square rounded-lg overflow-hidden border border-border/50 bg-muted hover:border-primary/60 transition-all duration-200 hover:scale-[1.04] active:scale-95 shadow-sm"
               >
-                <img src={getImageUrl(att.filepath)} alt={att.filename} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-110" />
+                <img src={uploadUrl(att)} alt={att.filename} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-110" />
                 <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-all flex items-center justify-center">
                   <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
                 </div>
@@ -319,7 +316,7 @@ export default function IncidentDetailView({ incident, onConfirmResolution }: In
             <X className="w-5 h-5" />
           </button>
           <img
-            src={getImageUrl(lightboxImg.filepath)}
+            src={uploadUrl(lightboxImg)}
             alt={lightboxImg.filename}
             className="max-w-full max-h-[80vh] object-contain rounded-xl shadow-2xl"
             onClick={(e) => e.stopPropagation()}

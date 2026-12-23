@@ -1,0 +1,98 @@
+# Full demo stack on one machine:  cp backend/.env.example .env  (fill it)  &&  docker compose up --build
+#
+#   https://localhost          -> command dashboard (dispatchers/admins)
+#   https://field.localhost    -> field PWA (citizens/responders)
+#   https://localhost/api, /socket.io, /uploads -> backend
+#
+# SQLite + uploads live in the `resqnet-data` volume; `backup` writes a nightly online backup.
+# OSRM is optional (profile "routing"): it needs a pre-processed India/Mumbai extract in ./osrm-data,
+# see docs/DEPLOYMENT.md. Without it the PWA falls back to straight-line guidance.
+
+x-backend-env: &backend-env
+  RESQNET_ENV: production
+  SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+  CORS_ORIGINS: https://localhost,https://field.localhost
+  TRUST_PROXY: "1"
+  REDIS_URL: redis://redis:6379/0
+  DATABASE_PATH: /data/crisis_management.db
+  IOT_DATABASE_PATH: /data/iot_sensors.db
+  UPLOAD_FOLDER: /data/uploads
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+  ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+  TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+  IOT_DEVICE_KEY: ${IOT_DEVICE_KEY:-}
+  RESQNET_SEED_PASSWORD: ${RESQNET_SEED_PASSWORD:-}
+  MATCHER_CKPT_PATH: ${MATCHER_CKPT_PATH:-}
+  VERIFICATION_PRIMARY: ${VERIFICATION_PRIMARY:-gemini}
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment: *backend-env
+    volumes: [resqnet-data:/data]
+    depends_on: [redis]
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: resqnet-module2/Dockerfile.worker
+    environment: *backend-env
+    volumes: [resqnet-data:/data]
+    depends_on: [backend, redis]
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: ./crisis-command-dashboard
+      args:
+        NEXT_PUBLIC_API_URL: https://localhost/api
+        NEXT_PUBLIC_SOCKET_URL: https://localhost
+    restart: unless-stopped
+
+  pwa:
+    build:
+      context: ./field-responder-ui
+      args:
+        NEXT_PUBLIC_API_URL: https://localhost/api
+        NEXT_PUBLIC_SOCKET_URL: https://localhost
+        NEXT_PUBLIC_OSRM_URL: https://localhost/osrm/route/v1
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [backend, dashboard, pwa]
+    restart: unless-stopped
+
+  backup:
+    image: alpine:3.20
+    volumes: [resqnet-data:/data, ./backups:/backups]
+    entrypoint: /bin/sh
+    command: >
+      -c "apk add --no-cache sqlite >/dev/null &&
+          while true; do
+            sqlite3 /data/crisis_management.db \".backup /backups/crisis-$$(date +%F).db\" &&
+            find /backups -name 'crisis-*.db' -mtime +14 -delete;
+            sleep 86400;
+          done"
+    restart: unless-stopped
+
+  osrm:
+    profiles: [routing]
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    command: osrm-routed --algorithm mld /data/region.osrm
+    volumes: [./osrm-data:/data]
+    restart: unless-stopped
+
+volumes:
+  resqnet-data:
+  caddy-data:

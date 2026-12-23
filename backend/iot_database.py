@@ -1,5 +1,4 @@
 import sqlite3
-from datetime import datetime
 from config import Config
 
 def get_iot_db_connection():
@@ -16,7 +15,7 @@ def init_iot_db():
     """Initialize the IoT database with all required tables"""
     conn = get_iot_db_connection()
     cursor = conn.cursor()
-    
+
     # IoT configurations table
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS iot_configs (
@@ -36,7 +35,7 @@ def init_iot_db():
             updated_at TIMESTAMP
         )
     ''')
-    
+
     # IoT logs table
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS iot_logs (
@@ -56,6 +55,6 @@ def init_iot_db():
             FOREIGN KEY(system_id) REFERENCES iot_configs(system_id)
         )
     ''')
-    
+
     conn.commit()
     conn.close()

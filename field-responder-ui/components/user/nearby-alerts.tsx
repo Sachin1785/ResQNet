@@ -133,12 +133,12 @@ export default function NearbyAlerts() {
                 (error) => {
                     console.error("Error getting location:", error)
                     // Fallback to Delhi
-                    setUserLocation({ lat: 28.6139, lng: 77.2090 })
+                    setUserLocation({ lat: 19.0760, lng: 72.8777 })
                 }
             )
         } else {
             // Fallback to Delhi
-            setUserLocation({ lat: 28.6139, lng: 77.2090 })
+            setUserLocation({ lat: 19.0760, lng: 72.8777 })
         }
     }, [])
 

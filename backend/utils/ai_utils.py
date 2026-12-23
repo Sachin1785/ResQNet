@@ -1,105 +1,106 @@
-from google import genai
-import os
-from PIL import Image
-from typing import Dict, Any, Optional
-import json
-import re
-from dotenv import load_dotenv
+"""Gemini client (fallback / current primary verifier).
 
-# Ensure environment is loaded
-load_dotenv()
+* The client is created lazily, so a missing key never crashes app start.
+* The model is pinned via GEMINI_MODEL (no `-latest` alias), so behaviour does not change
+  under us. Check the current model list when upgrading.
+"""
+import json
+import logging
+import os
+import re
+import time
+
+from config import Config
+
+log = logging.getLogger(__name__)
+
 
 class AIHandler:
     def __init__(self):
-        # Configure the Gemini API using the new google-genai SDK
-        # Prefer GEMINI_API_KEY, fallback to GOOGLE_API_KEY
-        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        
-        if api_key:
-            self.client = genai.Client(api_key=api_key)
-            self.model_id = 'gemini-flash-latest'
-            self.configured = True
-        else:
-            self.configured = False
-            print("⚠️ Neither GEMINI_API_KEY nor GOOGLE_API_KEY found. AI verification disabled.")
+        self._client = None
+        self.model_id = Config.GEMINI_MODEL
 
-    def verify_incident_photo(self, photo_path: str, incident_type: str, incident_description: str) -> Dict[str, Any]:
-        """
-        Verifies if an uploaded photo matches the reported incident type and description using Gemini Flash.
-        """
+    @property
+    def configured(self):
+        return bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+
+    def client(self):
+        if self._client is None:
+            from google import genai
+
+            self._client = genai.Client(api_key=os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+        return self._client
+
+    def verify_incident_photo(self, photo_path, incident_type, incident_description):
+        """Returns a dict. `transient=True` means the call failed and should be retried."""
         if not self.configured:
             return {
                 "success": False,
+                "transient": False,
                 "error": "AI not configured",
                 "is_verified": None,
                 "confidence_score": 0,
-                "analysis": "AI verification skipped: API key missing"
+                "analysis": "AI verification skipped: API key missing",
             }
+        from PIL import Image
 
+        prompt = f"""
+Task: Verify if this image matches a reported emergency incident.
+Reported Type: {incident_type}
+Reported Description: {incident_description}
+
+Respond ONLY with JSON:
+{{"is_verified": true/false, "is_fake": true/false, "confidence_score": 0-100,
+  "analysis": "1-2 sentences", "severity_estimate": "low|medium|high|critical"}}
+'is_verified': the image clearly shows evidence of the reported incident.
+'is_fake': prank, stock photo, AI-generated, screenshot/recapture, or unrelated to any emergency.
+"""
+        started = time.monotonic()
         try:
-            # Open the image
-            img = Image.open(photo_path)
-            
-            prompt = f"""
-            Task: Verify if this image matches a reported emergency incident.
-            Reported Type: {incident_type}
-            Reported Description: {incident_description}
+            with Image.open(photo_path) as img:
+                img.load()
+                response = self.client().models.generate_content(model=self.model_id, contents=[prompt, img])
+            text = response.text or ""
+        except Exception as exc:  # network, quota, 5xx: retry later
+            log.warning("gemini call failed: %s", exc)
+            return {"success": False, "transient": True, "error": str(exc)}
+        latency_ms = int((time.monotonic() - started) * 1000)
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        if not match:
+            return {"success": False, "transient": False, "error": "unparseable response", "raw_text": text}
+        try:
+            result = json.loads(match.group())
+        except json.JSONDecodeError:
+            return {"success": False, "transient": False, "error": "invalid JSON", "raw_text": text}
+        status = -1 if result.get("is_fake") else (1 if result.get("is_verified") else 0)
+        return {
+            "success": True,
+            "is_verified": status,
+            "confidence_score": result.get("confidence_score", 0),
+            "analysis": result.get("analysis", ""),
+            "severity_estimate": result.get("severity_estimate", "unknown"),
+            "latency_ms": latency_ms,
+            "model": self.model_id,
+            "raw": result,
+        }
 
-            Please analyze the image and provide:
-            1. 'is_verified': true/false (Does the image clearly show evidence of the reported incident?)
-            2. 'is_fake': true/false (Does this look like a prank, stock photo, AI-generated, or an image intentionally uploaded to deceive? Use true if it's completely unrelated to an emergency.)
-            3. 'confidence_score': 0-100 (How confident are you in this assessment?)
-            4. 'analysis': A brief (1-2 sentence) explanation of what you see.
-            5. 'severity_estimate': low/medium/high/critical based on visual evidence.
+    def extract_report(self, transcript):
+        """Turn a voice-bot conversation into {type, location, victims, severity, summary}."""
+        if not self.configured:
+            return None
+        prompt = (
+            "Extract the emergency report from this dispatcher conversation. Respond ONLY with JSON: "
+            '{"type": "fire|medical|accident|rescue|security|flood|earthquake|collapse|hazmat|other", '
+            '"severity": "low|medium|high|critical", "location": "free text", "victims": 0, '
+            '"summary": "one sentence"}\n\n' + transcript
+        )
+        try:
+            response = self.client().models.generate_content(model=self.model_id, contents=[prompt])
+            match = re.search(r"\{.*\}", response.text or "", re.DOTALL)
+            return json.loads(match.group()) if match else None
+        except Exception as exc:
+            log.warning("gemini extraction failed: %s", exc)
+            return None
 
-            Respond ONLY in JSON format like this:
-            {{
-                "is_verified": true,
-                "is_fake": false,
-                "confidence_score": 95,
-                "analysis": "Visible smoke and flames in a residential area.",
-                "severity_estimate": "high"
-            }}
-            """
 
-            # Use the new Client.models.generate_content syntax
-            response = self.client.models.generate_content(
-                model=self.model_id,
-                contents=[prompt, img]
-            )
-            
-            text = response.text
-            # Use regex to find the JSON block if the model added extra text
-            match = re.search(r'\{.*\}', text, re.DOTALL)
-            if match:
-                result = json.loads(match.group())
-                
-                # Determine integer status: 1=verified, -1=fake, 0=neutral/unverified
-                status = 0
-                if result.get("is_fake", False):
-                    status = -1
-                elif result.get("is_verified", False):
-                    status = 1
-                    
-                return {
-                    "success": True,
-                    "is_verified": status, # Returns 1, 0, or -1
-                    "confidence_score": result.get("confidence_score", 0),
-                    "analysis": result.get("analysis", ""),
-                    "severity_estimate": result.get("severity_estimate", "unknown")
-                }
-            else:
-                return {
-                    "success": False,
-                    "error": "Failed to parse AI response",
-                    "raw_text": text
-                }
-
-        except Exception as e:
-            return {
-                "success": False,
-                "error": str(e)
-            }
-
-# Singleton instance
 ai_handler = AIHandler()

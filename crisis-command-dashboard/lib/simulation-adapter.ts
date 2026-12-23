@@ -237,7 +237,7 @@ export function deriveSimDashboardData(
   });
 
   // Add completed / resolved events
-  (latestTickData.resolved_incidents || []).forEach((res, idx) => {
+  ((latestTickData.resolved_incidents || []) as any[]).forEach((res: any, idx: number) => {
     communications.push({
       id: `comm-res-${res.incident_id}-${idx}`,
       sender_name: "✅ Incident Command",
@@ -258,9 +258,9 @@ export function deriveSimDashboardData(
     activePersonnel: activePersonnelCount,
     totalEquipment: resources.filter((r) => r.status === "deployed").length,
     criticalIncidents: criticalIncidentsCount,
-    hospitalLoad: latestTickData.state_summary?.hospital_load || 0,
-    fireStationLoad: latestTickData.state_summary?.fire_station_load || 0,
-    policeStationLoad: latestTickData.state_summary?.police_station_load || 0,
+    hospitalLoad: Number(latestTickData.state_summary?.hospital_load ?? 0),
+    fireStationLoad: Number(latestTickData.state_summary?.fire_station_load ?? 0),
+    policeStationLoad: Number(latestTickData.state_summary?.police_station_load ?? 0),
   };
 
   return {

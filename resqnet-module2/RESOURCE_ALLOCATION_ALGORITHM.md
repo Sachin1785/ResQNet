@@ -411,13 +411,13 @@ The visualizer connects to a high-performance **FastAPI WebSocket** streaming ti
 
 ## 10. Summary of Key Files & Symbols
 
-- **`resqnet/core/utility.py`**: [`calculate_utility`](file:///D:/Codeathon/resqnet-module2/resqnet/core/utility.py#L3-L50)
-- **`resqnet/core/fairness.py`**: [`calculate_gini`](file:///D:/Codeathon/resqnet-module2/resqnet/core/fairness.py#L3-L18), [`calculate_scalarized_objective`](file:///D:/Codeathon/resqnet-module2/resqnet/core/fairness.py#L19-L42)
-- **`resqnet/models/evolve_gcn.py`**: [`EvolvingGCNConv`](file:///D:/Codeathon/resqnet-module2/resqnet/models/evolve_gcn.py#L5-L35)
-- **`resqnet/models/transformer_actor.py`**: [`TransformerActor`](file:///D:/Codeathon/resqnet-module2/resqnet/models/transformer_actor.py#L5-L37)
-- **`resqnet/models/mlp_critic.py`**: [`MLPCritic`](file:///D:/Codeathon/resqnet-module2/resqnet/models/mlp_critic.py#L4-L23)
-- **`resqnet/middle_loop/hlp_agent.py`**: [`HighLevelPlanner.solve_mcfp`](file:///D:/Codeathon/resqnet-module2/resqnet/middle_loop/hlp_agent.py#L4-L35)
-- **`resqnet/middle_loop/llp_agent.py`**: [`LowLevelPlanner.solve_mwm`](file:///D:/Codeathon/resqnet-module2/resqnet/middle_loop/llp_agent.py#L4-L22)
-- **`resqnet/evaluation/reasoning.py`**: [`DispatchExplainer`](file:///D:/Codeathon/resqnet-module2/resqnet/evaluation/reasoning.py#L1-L11)
+- **`resqnet/core/utility.py`**: [`calculate_utility`](./resqnet/core/utility.py#L3-L50)
+- **`resqnet/core/fairness.py`**: [`calculate_gini`](./resqnet/core/fairness.py#L3-L18), [`calculate_scalarized_objective`](./resqnet/core/fairness.py#L19-L42)
+- **`resqnet/models/evolve_gcn.py`**: [`EvolvingGCNConv`](./resqnet/models/evolve_gcn.py#L5-L35)
+- **`resqnet/models/transformer_actor.py`**: [`TransformerActor`](./resqnet/models/transformer_actor.py#L5-L37)
+- **`resqnet/models/mlp_critic.py`**: [`MLPCritic`](./resqnet/models/mlp_critic.py#L4-L23)
+- **`resqnet/middle_loop/hlp_agent.py`**: [`HighLevelPlanner.solve_mcfp`](./resqnet/middle_loop/hlp_agent.py#L4-L35)
+- **`resqnet/middle_loop/llp_agent.py`**: [`LowLevelPlanner.solve_mwm`](./resqnet/middle_loop/llp_agent.py#L4-L22)
+- **`resqnet/evaluation/reasoning.py`**: [`DispatchExplainer`](./resqnet/evaluation/reasoning.py#L1-L11)
 - **`backend/ai_dispatch_worker.py`**: [`AIDispatchWorker`](file:///D:/Codeathon/backend/ai_dispatch_worker.py#L74-L320)
 - **`resqnet-visualizer/backend/app/engine_bridge.py`**: [`SimulationBridge`](file:///D:/Codeathon/resqnet-visualizer/backend/app/engine_bridge.py#L25-L208)

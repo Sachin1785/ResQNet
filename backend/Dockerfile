@@ -1,36 +1,15 @@
-# Use an official Python runtime as a parent image
 FROM python:3.13-slim
-
-# Set environment variables
-ENV PYTHONDONTWRITEBYTECODE 1
-ENV PYTHONUNBUFFERED 1
-ENV FLASK_APP=app.py
-ENV FLASK_ENV=production
-
-# Set work directory
-WORKDIR /app
-
-# Install system dependencies
-# build-essential is often needed for gevent and other C-extensions
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential portaudio19-dev curl \
     && rm -rf /var/lib/apt/lists/*
-
-# Install Python dependencies using pyproject.toml
-COPY pyproject.toml .
-# We can use pip to install dependencies from pyproject.toml
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir .
-
-# Copy the rest of the application code
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 COPY . .
-
-# Create the uploads directory and ensure correct permissions
-RUN mkdir -p uploads && chmod 777 uploads
-
-# Expose the port the app runs on
+RUN useradd -m resqnet && mkdir -p /data/uploads && chown -R resqnet /data /app
+USER resqnet
+ENV DATABASE_PATH=/data/crisis_management.db IOT_DATABASE_PATH=/data/iot_sensors.db UPLOAD_FOLDER=/data/uploads
 EXPOSE 5000
-
-# Start the application using python app.py
-# (app.py uses socketio.run which is suitable for the gevent worker)
-CMD ["python", "app.py"]
+HEALTHCHECK --interval=30s --timeout=5s CMD curl -fs http://localhost:5000/health || exit 1
+CMD ["uv", "run", "--no-sync", "gunicorn", "-k", "geventwebsocket.gunicorn.workers.GeventWebSocketWorker", "-w", "1", "-b", "0.0.0.0:5000", "wsgi:app"]

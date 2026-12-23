@@ -1,5 +1,7 @@
 "use client"
 
+import { logout } from "@/lib/auth"
+
 import { LogOut, ChevronRight, Moon, Sun } from "lucide-react"
 import { useTheme } from "next-themes"
 import { useState, useEffect } from "react"
@@ -21,10 +23,9 @@ export default function ProfileView() {
         }
     }, [])
 
-    const handleLogout = () => {
-        localStorage.removeItem('authToken')
-        localStorage.removeItem('currentUser')
-        router.push('/')
+    const handleLogout = async () => {
+        await logout() // revokes the refresh token server-side and clears the session
+        router.push('/login')
     }
 
     return (

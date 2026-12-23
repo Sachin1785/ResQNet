@@ -51,6 +51,10 @@ export function IoTManagement() {
     if (!editForm) return
     const res = await iotAPI.updateConfig(editForm)
     if (res.success) {
+      if (res.device_key) {
+        // Shown once: the node (or Pi gateway) must send it as X-Device-Key.
+        prompt(`Device key for ${res.system_id} (copy it now, it is not shown again):`, res.device_key)
+      }
       setEditingId(null)
       fetchConfigs()
     }

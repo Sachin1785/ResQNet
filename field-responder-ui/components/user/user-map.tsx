@@ -1,5 +1,6 @@
 "use client"
 
+import { TILE_ATTRIBUTION, TILE_URL } from "@/lib/offline-map"
 import { useEffect, useRef, useState } from "react"
 
 interface UserMapProps {
@@ -35,12 +36,12 @@ export default function UserMap({ incidents = [], resources = [], zones = [] }: 
                 (error) => {
                     console.error("Error getting location:", error)
                     // Fallback to Delhi if geolocation fails
-                    setUserLocation({ lat: 28.6139, lng: 77.2090 })
+                    setUserLocation({ lat: 19.0760, lng: 72.8777 })
                 }
             )
         } else {
             // Fallback to Delhi if geolocation not supported
-            setUserLocation({ lat: 28.6139, lng: 77.2090 })
+            setUserLocation({ lat: 19.0760, lng: 72.8777 })
         }
     }, [])
 
@@ -56,8 +57,8 @@ export default function UserMap({ incidents = [], resources = [], zones = [] }: 
             map.current = L.map(mapContainer.current!).setView([userLocation.lat, userLocation.lng], 12)
 
             // Add tile layer
-            L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-                attribution: "&copy; OpenStreetMap contributors &copy; CartoDB",
+            L.tileLayer(TILE_URL, {
+                attribution: TILE_ATTRIBUTION,
                 maxZoom: 19,
             }).addTo(map.current)
 

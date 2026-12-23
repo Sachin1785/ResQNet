@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { Image as ImageIcon, Calendar, MapPin, Loader2, X, ExternalLink, Filter } from "lucide-react"
 import { incidentsAPI } from "@/lib/api"
+import { uploadUrl } from "@/lib/auth"
 import { cn } from "@/lib/utils"
 
 export default function EvidenceGallery() {
@@ -34,10 +35,6 @@ export default function EvidenceGallery() {
         return attr.incident_severity === filter
     })
 
-    const getImageUrl = (path: string) => {
-        const baseUrl = process.env.NEXT_PUBLIC_API_URL?.replace('/api', '') || 'http://localhost:5000'
-        return `${baseUrl}/${path}`
-    }
 
     if (loading) {
         return (
@@ -85,7 +82,7 @@ export default function EvidenceGallery() {
                                 className="group relative aspect-square rounded-xl overflow-hidden border border-border/40 bg-muted cursor-pointer transition-all hover:scale-[1.02] hover:shadow-lg active:scale-95"
                             >
                                 <img 
-                                    src={getImageUrl(attr.filepath)} 
+                                    src={uploadUrl(attr)} 
                                     alt={attr.filename}
                                     className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
                                 />
@@ -129,7 +126,7 @@ export default function EvidenceGallery() {
                     <div className="max-w-4xl w-full flex flex-col md:flex-row gap-6 bg-card rounded-2xl overflow-hidden border border-border/50 shadow-2xl">
                         <div className="flex-1 bg-black flex items-center justify-center min-h-[300px] md:min-h-[500px]">
                             <img 
-                                src={getImageUrl(selectedImage.filepath)} 
+                                src={uploadUrl(selectedImage)} 
                                 alt={selectedImage.filename}
                                 className="max-w-full max-h-[70vh] object-contain"
                             />
@@ -166,7 +163,7 @@ export default function EvidenceGallery() {
                             </div>
 
                             <button 
-                                onClick={() => window.open(getImageUrl(selectedImage.filepath), '_blank')}
+                                onClick={() => window.open(uploadUrl(selectedImage), '_blank')}
                                 className="mt-auto w-full flex items-center justify-center gap-2 bg-primary py-3 rounded-xl text-primary-foreground font-black hover:bg-primary/90 transition-all shadow-lg active:scale-95"
                             >
                                 <ExternalLink className="w-4 h-4" />

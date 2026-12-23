@@ -1,107 +1,96 @@
-# ResQNet: Next-Generation AI-Driven Crisis Command & Resource Allocation Platform
+# ResQNet
 
-ResQNet is an enterprise-grade emergency management ecosystem designed to orchestrate mass-casualty events, natural disasters, and complex urban crises. By combining **Multi-Agent Reinforcement Learning (MARL)**, **Real-Time Graph Neural Networks**, and **Spatial PostGIS Data**, ResQNet eliminates dispatch inefficiencies, validates emergency reports using AI vision, and guarantees equitable resource distribution across vulnerable demographics.
+Crisis reporting, verification and dispatch for city-scale emergencies (research prototype, Mumbai).
 
----
+Citizens report emergencies from a PWA, by SMS, by voice, over an offline Bluetooth SOS mesh, or
+automatically from IoT sensors. Every report goes through one ingestion path that de-duplicates it,
+scores how much it can be trusted (photo verification, corroboration, recapture detection) and only
+then lets the AI dispatcher send responders. Dispatchers see everything live on a command dashboard;
+responders accept, navigate and chat from the field app.
 
-## 🌟 Core Features & Subsystems
+> Status: working prototype with tests and CI. It is not certified for real emergency use.
+> See [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) for what is done, what was
+> measured, and what is still open.
 
-### 1. 🧠 3-Tier Hierarchical AI Resource Allocator
-The brain of ResQNet is a persistent background daemon that abandons static dispatch heuristics in favor of a dynamic, predictive allocation engine.
-* **Strategic Outer Loop (Macro)**: Runs on a slower cadence (e.g., every 60s), clustering the city into discrete grids. It solves a **Minimum-Cost Flow Problem (MCFP)** using Linear Programming to prevent localized starvation and ensure regional quotas are maintained across the city.
-* **Tactical Middle Loop**: A **MARL Controller** translates macro quotas into micro-penalties and bonuses, guiding the real-time operational solvers to respect city-wide strategic bounds.
-* **Operational Inner Loop (Micro)**: Polling every 3 seconds, it uses **Maximum Weight Bipartite Matching (Hungarian Algorithm)** combined with **EvolveGCN-GAT (Graph Attention Networks)** to execute O(V³) polynomial-time 1-to-1 dispatches.
-* **Ethical Multi-Objective Scalarization**: Integrates Rawlsian distributive justice and Gini coefficients to guarantee peripheral or low-income districts aren't starved of emergency assets.
+## What is in the repo
 
-### 2. 👁️ AI Vision Verification Engine
-To combat panic-induced duplicate reporting and malicious deepfakes during a crisis:
-* **Automated Triage**: Incoming incident reports (including citizen-uploaded photos) are routed through our Vision Engine.
-* **Semantic Analysis**: The engine categorizes the exact disaster type (e.g., "Class B Chemical Fire" vs. "Structural Collapse") and estimates severity.
-* **Duplicate Detection**: Identifies visually identical or overlapping reports from the same geographic coordinate to consolidate incident tickets automatically.
+| Path | What it is |
+|---|---|
+| `backend/` | Flask + Flask-SocketIO API (gevent). JWT auth + roles, single ingestion service, trust engine, assignment lifecycle, DB job queue, SMS/IoT/mesh/voice channels. SQLite (WAL) with versioned migrations. |
+| `backend/ai_dispatch_worker.py` | Dispatch daemon. Uses the ResQNet allocator from `resqnet-module2` (multi-round Hungarian with team slots and synergy, MCFP regional guidance) when torch is available, otherwise a greedy nearest-unit fallback. Only dispatches incidents the trust engine marks dispatchable. |
+| `resqnet-module2/` | Allocation research code: `solve_rounds`, slots/synergy scoring, MCFP planner, EvolveGCN + pair-scorer models and a real imitation-learning `train.py` with a validation gate. |
+| `crisis-command-dashboard/` | Next.js dashboard for dispatchers/admins: live map (deck.gl), review queue, geofence drawing, heatmap, per-incident chat, AI audit, simulation mode. |
+| `field-responder-ui/` | Next.js PWA for citizens and responders: report (works offline), voice dispatcher, mission view with accept/decline, GPS over Socket.IO, incident chat. |
+| `ml/` | ResQNetMatcher (SigLIP image-claim consistency): data pipeline, training, calibration, evaluation, runtime. Image recapture detection (synthetic moire + FFT/SVM baseline + CNN). Disaster classification and ordinal severity. |
+| `sim/mesh/` | Discrete-time DTN simulator comparing epidemic, spray-and-wait and the ResQNet gossip protocol. |
+| `sos-mesh-app/` | Android SOS Mesh app. `mesh-core` (protocol logic, Kotlin/JVM, tested) and `app` (Android shell, needs the Android SDK). |
+| `resqnet-visualizer/` | FastAPI simulation stream used by the dashboard's "Sim" mode. |
+| `scripts/`, `loadtest/` | IoT/Pi gateway, mesh gateway simulator, retention job, TS enum generator, load test, e2e runner. |
+| `docs/` | Architecture, privacy, capacity, deployment, mesh protocol + OpenAPI, research protocol, reports. |
 
-### 3. 📡 Offline-First SMS Mesh Network
-When critical cellular infrastructure collapses (e.g., during earthquakes or hurricanes):
-* **Decentralized Mesh**: Field responders communicate via an ad-hoc SMS and local-mesh network architecture.
-* **Payload Compression**: Encodes critical telemetry (GPS coordinates, triage status, resource requests) into dense, low-bandwidth SMS payloads.
-* **Automated Sync**: When connectivity is restored, the mesh locally synchronizes its ledger with the central command database.
+## Quick start (local, no Docker)
 
-### 4. 🗺️ Real-Time Deck.GL Command Dashboard & Sockets
-A high-performance React-based visualizer designed for Crisis Commanders:
-* **FastAPI WebSockets**: Streams live telemetry at 1.0s intervals directly from the AI Dispatch Engine (`engine_bridge.py`).
-* **Deck.GL & OSMnx Rendering**: Renders the physical street grid using OpenStreetMap topologies. Shows active responders physically moving along Dijkstra-calculated shortest paths in real-time.
-* **Live Heatmaps**: Projects regional demand stress, hospital load, and AI-confidence metrics as dynamic spatial overlays.
+Prerequisites: Python 3.13+ with [uv](https://docs.astral.sh/uv/), Node 22+.
 
-### 5. 🗄️ PostgreSQL + PostGIS Spatial Database
-* **Transitioning from SQLite WAL**: While prototyped on SQLite with Write-Ahead Logging for concurrency, the production architecture relies on **PostgreSQL** augmented with the **PostGIS extension**.
-* **Spatial Querying**: Enables sub-millisecond bounding-box queries, precise Haversine distance calculations, and geographic intersection tests directly at the database layer.
-* **ACID Transactions**: Guarantees atomic dispatch assignments to prevent double-booking a single ambulance to multiple simultaneous incidents.
-
----
-
-## 🏗️ System Workflow & Data Lifecycle
-
-1. **Incident Ingestion**: A civilian reports an emergency via the mobile app, attaching an image and GPS coordinates.
-2. **AI Verification**: The Vision Engine scans the image, verifies it, extracts severity, and inserts the verified incident into the PostgreSQL database.
-3. **Strategic Quota Assessment**: The AI Dispatch Worker's background MCFP thread detects a surge in demand in Sector 4 and updates the inter-region flow quotas.
-4. **Tactical Matching**: The Hungarian MWM Inner Loop calculates optimal pairings between available Field Responders and the new incident, heavily weighting the geographic flow quotas and vehicle synergy (e.g., pairing a Fire Engine with an Ambulance).
-5. **Dispatch & Routing**: The assignment is committed to PostgreSQL. The routing engine calculates the precise OSMnx street path.
-6. **Command Visualization**: The FastAPI WebSocket broadcasts the dispatch trajectory to the Deck.GL frontend, where the Commander watches the units deploy in real-time.
-7. **Field Execution**: Responders receive the dispatch via the PWA (or SMS Mesh if offline), execute the rescue, and mark the incident resolved.
-
----
-
-## 📁 Repository Structure
-
-```text
-/
-├── backend/                       # Python AI Dispatch Daemon & Logic
-│   ├── ai_dispatch_worker.py      # The 3-Tier Allocation Engine Daemon
-│   └── database/                  # PostgreSQL / DB connection logic
-├── resqnet-module2/               # Pure Mathematical AI Models & Solvers
-│   ├── resqnet/models/            # EvolveGCN, Transformer Actor, MLP Critic
-│   ├── resqnet/middle_loop/       # MCFP (hlp_agent) and MARL Controllers
-│   └── resqnet/core/              # Rawlsian Fairness & Utility formulas
-├── crisis-command-dashboard/      # React + Deck.GL Commander GUI
-├── field-responder-ui/            # React PWA for first responders
-├── resqnet-visualizer/            # FastAPI WebSocket telemetry bridge
-└── terraform/                     # Infrastructure as Code (AWS/GCP deployment)
-```
-
----
-
-## 🚀 Getting Started
-
-*(Note: Assumes you have Python 3.10+, Node.js, and a running PostgreSQL instance with PostGIS enabled).*
-
-### 1. Database Setup
 ```bash
-# Create the PostGIS database
-createdb resqnet_db
-psql -d resqnet_db -c "CREATE EXTENSION postgis;"
-```
-
-### 2. Start the AI Dispatch Daemon
-```bash
+# 1. API (creates the DB and prints one-time passwords for the seeded accounts)
 cd backend
+cp .env.example .env          # set SECRET_KEY; GEMINI_API_KEY etc. are optional
 uv sync
-uv run python ai_dispatch_worker.py
+uv run python app.py          # http://localhost:5000, Socket.IO on the same port
+
+# 2. Dispatch worker (in another terminal; needs resqnet-module2's environment for the full allocator)
+cd resqnet-module2 && uv sync --extra worker && cd ../backend
+../resqnet-module2/.venv/Scripts/python ai_dispatch_worker.py     # Linux/macOS: .venv/bin/python
+# set INTERNAL_EMIT_SECRET (same value for API and worker) or REDIS_URL so its events reach the UIs
+
+# 3. Dashboard (dispatchers/admins) and field PWA (citizens/responders)
+cd crisis-command-dashboard && npm ci && npm run dev        # http://localhost:3000/login
+cd field-responder-ui && npm ci && npm run dev -- -p 3001   # http://localhost:3001
 ```
 
-### 3. Start the Simulation / WebSocket Bridge
+Seeded accounts: `admin`, `user1`-`user3` (dispatchers), `responder1`-`responder5`. Citizens register
+in the PWA. Set `RESQNET_SEED_PASSWORD` before the first start to choose the seed password.
+
+Full stack with TLS: `docker compose up --build` (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+
+## Tests
+
 ```bash
-cd resqnet-visualizer/backend
-uv sync
-uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+cd backend && uv run pytest            # 196 API/ingest/trust/lifecycle/realtime/channel tests (+3 allocator tests in the torch env)
+cd ml && uv run pytest                 # matcher data + calibration, IRD, classification
+uv run --project backend python -m pytest sim/mesh/test_simulator.py
+cd resqnet-module2 && uv run pytest    # allocator
+cd sos-mesh-app && ./gradlew :mesh-core:test
+bash scripts/run_e2e.sh                # PWA offline report e2e (Playwright)
 ```
 
-### 4. Launch the Command Dashboard
-```bash
-cd crisis-command-dashboard
-npm install
-npm run start
-```
+CI runs all of these on every push (`.github/workflows/ci.yml`).
 
----
+## Key design decisions
 
-## 📄 License & Intellectual Property
-The Mathematical Models, Hierarchical MARL Architecture, and Vision Verification integrations within this repository are proprietary. Copyright pending.
+* **One ingestion path** (`backend/services/ingest.py`): web, SMS, mesh, voice and IoT reports share
+  idempotency keys, 500 m / 24 h de-duplication inside one `BEGIN IMMEDIATE` transaction, severity
+  escalation, and post-commit Socket.IO events.
+* **Trust before dispatch** (`backend/services/trust.py`): the worker never auto-dispatches
+  suspected fraud. Corroboration by a second reporter, a photo that matches the claim, a trusted
+  source (IoT, dispatcher) or a dispatcher's confirmation makes an incident dispatchable; a critical
+  report with no photo is dispatched immediately by policy.
+* **Precision-first AI**: the matcher is calibrated to a precision target with an "abstain" band
+  that falls back to Gemini and then to a human; every model's verdict is stored for shadow-mode
+  comparison.
+* **SQLite on purpose** for the demo: one API process, short transactions, measured headroom
+  ([docs/capacity.md](docs/capacity.md)). PostgreSQL/PostGIS is a future migration, not a current feature.
+
+## Documentation
+
+[Architecture](docs/ARCHITECTURE.md) · [Implementation report](docs/IMPLEMENTATION_REPORT.md) ·
+[Privacy](docs/PRIVACY.md) · [Capacity](docs/capacity.md) · [Deployment](docs/DEPLOYMENT.md) ·
+[SOS Mesh protocol](docs/SOS_MESH.md) · [Mesh API](docs/openapi/mesh.yaml) ·
+[ML](ml/README.md) · [Research protocol](docs/research/EVALUATION_PROTOCOL.md) ·
+[Allocator benchmark](resqnet-module2/docs/BENCHMARK_RESULTS.md)
+
+## License
+
+Proprietary, all rights reserved (see [LICENSE](LICENSE)). Third-party components and data keep
+their own licences ([NOTICE](NOTICE)).

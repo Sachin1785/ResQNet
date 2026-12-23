@@ -1,6 +1,54 @@
+# editors / OS
 .idea
-.github
 .vscode
-.pyc
+.DS_Store
+Thumbs.db
+
+# secrets
 .env
+.env.*
+!.env.example
+!.env.local.example
+*.pem
+*.key
+
+# python
 __pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# node / next
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# runtime data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+uploads/
+**/cache/
+.gradle/
+
+# ML artefacts (checkpoints live on the private HF repo / Git LFS, see ml/README.md)
+ml/**/checkpoints/
+ml/**/*.pt
+ml/**/*.onnx
+ml/**/data/
+!resqnet-module2/weights/*.pt
+
+# load test output
+loadtest/results/
+
+# playwright
+field-responder-ui/test-results/
+field-responder-ui/playwright-report/

@@ -9,7 +9,24 @@ from resqnet.core.scoring import analytic_pair_score
 MAX_ROUNDS = int(os.getenv("RESQNET_MAX_ROUNDS", "3"))
 SLOT_MISMATCH_FACTOR = 0.25
 
-def solve_rounds(incidents, personnel, score_fn, max_rounds=MAX_ROUNDS, neural_scorer=None, gcn_embeddings=None, strategic_controller=None, mcfp_flows=None):
+def straight_line_km(personnel, incidents):
+    """[U, I] haversine km; 5 km where a position is unknown (matches the analytic default)."""
+    import math
+
+    out = torch.full((len(personnel), len(incidents)), 5.0)
+    for ui, p in enumerate(personnel):
+        for ii, inc in enumerate(incidents):
+            if None in (p.get("lat"), p.get("lng"), inc.get("lat"), inc.get("lng")):
+                continue
+            dlat = math.radians(inc["lat"] - p["lat"])
+            dlng = math.radians(inc["lng"] - p["lng"])
+            h = math.sin(dlat / 2) ** 2 + math.cos(math.radians(p["lat"])) * math.cos(math.radians(inc["lat"])) * math.sin(dlng / 2) ** 2
+            out[ui, ii] = 2 * 6371.0 * math.asin(math.sqrt(h))
+    return out
+
+
+def solve_rounds(incidents, personnel, score_fn, max_rounds=MAX_ROUNDS, neural_scorer=None, gcn_embeddings=None,
+                 strategic_controller=None, mcfp_flows=None, pair_dist_km=None, neural_blend=0.3):
     """
     Multi-round Hungarian algorithm with marginal synergy.
     score_fn(person, incident) -> float (analytic score + utility)
@@ -24,48 +41,17 @@ def solve_rounds(incidents, personnel, score_fn, max_rounds=MAX_ROUNDS, neural_s
     free_personnel = list(personnel)
     matches = []
     
-    # Precompute neural scores if available
+    # Precompute neural scores if available (features shared with training: resqnet/inference/featurize.py).
     neural_scores = None
     if neural_scorer and gcn_embeddings is not None and len(free_personnel) > 0 and len(incidents) > 0:
-        # Construct tensors for neural_scorer
-        unit_agency = torch.tensor([p["agency"] for p in free_personnel], dtype=torch.long)
-        unit_agency_onehot = torch.nn.functional.one_hot(unit_agency, num_classes=3).float()
-        
-        # Build inc_attr
-        from resqnet.core.features import INCIDENT_TYPES, DB_TYPE_TO_CANON, DB_SEVERITY_NORM
-        inc_attr_list = []
-        for inc in incidents:
-            t = DB_TYPE_TO_CANON.get(inc.get("type", "other").lower(), "other")
-            t_idx = INCIDENT_TYPES.index(t)
-            sev = DB_SEVERITY_NORM.get(inc.get("severity", "medium").lower(), 0.5)
-            # demand ratio
-            d_ratio = min(sum(open_[inc["id"]].values()) / 10.0, 1.0)
-            
-            row = [sev, d_ratio] + [1.0 if i == t_idx else 0.0 for i in range(5)]
-            inc_attr_list.append(row)
-        inc_attr = torch.tensor(inc_attr_list, dtype=torch.float32)
-        
-        # Build pair feats (straight-line)
-        pair_feats = torch.zeros((len(free_personnel), len(incidents), 11), dtype=torch.float32)
-        from resqnet.core.scoring import ROLE_TOP, role_affinity_score
-        
-        for p_idx, p in enumerate(free_personnel):
-            for i_idx, inc in enumerate(incidents):
-                d_km = p.get("_d_km", {}).get(inc["id"], 5.0) # Assume cached by caller or recompute
-                pair_feats[p_idx, i_idx, 0] = 1.0 / (1.0 + d_km)
-                pair_feats[p_idx, i_idx, 1] = min(d_km / 20.0, 1.0)
-                pair_feats[p_idx, i_idx, 2] = role_affinity_score(p.get("role", ""), inc.get("type", "other")) / ROLE_TOP
-                need_ratio = min(open_[inc["id"]].get(p["agency"], 0) / 5.0, 1.0)
-                pair_feats[p_idx, i_idx, 3] = need_ratio
-                pair_feats[p_idx, i_idx, 4] = inc_attr_list[i_idx][0] # severity_norm
-                # 5-7 agency onehot
-                pair_feats[p_idx, i_idx, 5 + p["agency"]] = 1.0
-                # 8-10 agency present (updated per round, but neural features use snapshot state)
-                for a in present[inc["id"]]:
-                    pair_feats[p_idx, i_idx, 8 + a] = 1.0
-                    
-        neural_scores = neural_scorer.preferences(gcn_embeddings, unit_agency_onehot, inc_attr, pair_feats)
-        
+        from resqnet.inference.featurize import agency_onehot, incident_attr, pair_features
+
+        if pair_dist_km is None:
+            pair_dist_km = straight_line_km(free_personnel, incidents)
+        inc_attr = torch.tensor([incident_attr(inc, open_[inc["id"]]) for inc in incidents], dtype=torch.float32)
+        pf = pair_features(free_personnel, incidents, pair_dist_km, open_, present)
+        neural_scores = neural_scorer.preferences(gcn_embeddings, agency_onehot(free_personnel), inc_attr, pf)
+
     for r in range(max_rounds):
         cols = [inc for inc in incidents if sum(open_[inc["id"]].values()) > 0]
         if not cols or not free_personnel:
@@ -87,7 +73,7 @@ def solve_rounds(incidents, personnel, score_fn, max_rounds=MAX_ROUNDS, neural_s
                     n_term = neural_scores[o_p, o_i]
                     # Blend
                     max_s = max(1.0, float(S.max()))
-                    S[p_i, c_i] = 0.7 * S[p_i, c_i] + 0.3 * max_s * n_term
+                    S[p_i, c_i] = (1 - neural_blend) * S[p_i, c_i] + neural_blend * max_s * n_term
                     
         # Apply slot and synergy modifiers
         marginal_synergy_matrix = np.ones_like(S)

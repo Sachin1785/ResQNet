@@ -1,0 +1,449 @@
+{
+  "epidemic": {
+    "runs": [
+      {
+        "protocol": "epidemic",
+        "seed": 1,
+        "transmissions": 6844,
+        "P0": {
+          "messages": 26,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 526
+        },
+        "P1": {
+          "messages": 23,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 678
+        },
+        "P2": {
+          "messages": 11,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 385
+        },
+        "tx_per_delivered_p0": 114.1,
+        "mean_energy_per_node": 153.5,
+        "max_energy_per_node": 278.2
+      },
+      {
+        "protocol": "epidemic",
+        "seed": 2,
+        "transmissions": 6772,
+        "P0": {
+          "messages": 33,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 595
+        },
+        "P1": {
+          "messages": 18,
+          "delivery_ratio": 0.944,
+          "median_latency_s": 518
+        },
+        "P2": {
+          "messages": 9,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 693
+        },
+        "tx_per_delivered_p0": 115.1,
+        "mean_energy_per_node": 152.2,
+        "max_energy_per_node": 342.6
+      },
+      {
+        "protocol": "epidemic",
+        "seed": 3,
+        "transmissions": 6842,
+        "P0": {
+          "messages": 36,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 449
+        },
+        "P1": {
+          "messages": 16,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 473
+        },
+        "P2": {
+          "messages": 8,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 343
+        },
+        "tx_per_delivered_p0": 115.1,
+        "mean_energy_per_node": 153.1,
+        "max_energy_per_node": 257.6
+      },
+      {
+        "protocol": "epidemic",
+        "seed": 4,
+        "transmissions": 6710,
+        "P0": {
+          "messages": 34,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 619
+        },
+        "P1": {
+          "messages": 17,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 442
+        },
+        "P2": {
+          "messages": 9,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 399
+        },
+        "tx_per_delivered_p0": 110.5,
+        "mean_energy_per_node": 151.8,
+        "max_energy_per_node": 241.0
+      },
+      {
+        "protocol": "epidemic",
+        "seed": 5,
+        "transmissions": 6780,
+        "P0": {
+          "messages": 32,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 762
+        },
+        "P1": {
+          "messages": 18,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 669
+        },
+        "P2": {
+          "messages": 10,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 885
+        },
+        "tx_per_delivered_p0": 111.6,
+        "mean_energy_per_node": 152.6,
+        "max_energy_per_node": 250.6
+      }
+    ],
+    "summary": {
+      "P0_delivery": [
+        1.0,
+        0.0
+      ],
+      "P1_delivery": [
+        0.989,
+        0.022
+      ],
+      "P2_delivery": [
+        1.0,
+        0.0
+      ],
+      "P0_median_latency_s": [
+        590.2,
+        104.333
+      ],
+      "tx_per_delivered_P0": [
+        113.28,
+        1.889
+      ],
+      "transmissions": [
+        6789.6,
+        49.886
+      ],
+      "mean_energy_per_node": [
+        152.64,
+        0.609
+      ]
+    }
+  },
+  "spray_wait": {
+    "runs": [
+      {
+        "protocol": "spray_wait",
+        "seed": 1,
+        "transmissions": 513,
+        "P0": {
+          "messages": 26,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 691
+        },
+        "P1": {
+          "messages": 23,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 871
+        },
+        "P2": {
+          "messages": 11,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 852
+        },
+        "tx_per_delivered_p0": 8.9,
+        "mean_energy_per_node": 77.8,
+        "max_energy_per_node": 97.6
+      },
+      {
+        "protocol": "spray_wait",
+        "seed": 2,
+        "transmissions": 495,
+        "P0": {
+          "messages": 33,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 691
+        },
+        "P1": {
+          "messages": 18,
+          "delivery_ratio": 0.944,
+          "median_latency_s": 793
+        },
+        "P2": {
+          "messages": 9,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 842
+        },
+        "tx_per_delivered_p0": 8.4,
+        "mean_energy_per_node": 77.7,
+        "max_energy_per_node": 94.0
+      },
+      {
+        "protocol": "spray_wait",
+        "seed": 3,
+        "transmissions": 515,
+        "P0": {
+          "messages": 36,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 670
+        },
+        "P1": {
+          "messages": 16,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 515
+        },
+        "P2": {
+          "messages": 8,
+          "delivery_ratio": 0.875,
+          "median_latency_s": 218
+        },
+        "tx_per_delivered_p0": 8.5,
+        "mean_energy_per_node": 77.8,
+        "max_energy_per_node": 89.4
+      },
+      {
+        "protocol": "spray_wait",
+        "seed": 4,
+        "transmissions": 495,
+        "P0": {
+          "messages": 34,
+          "delivery_ratio": 0.912,
+          "median_latency_s": 825
+        },
+        "P1": {
+          "messages": 17,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 567
+        },
+        "P2": {
+          "messages": 9,
+          "delivery_ratio": 0.889,
+          "median_latency_s": 796
+        },
+        "tx_per_delivered_p0": 9.0,
+        "mean_energy_per_node": 77.7,
+        "max_energy_per_node": 94.8
+      },
+      {
+        "protocol": "spray_wait",
+        "seed": 5,
+        "transmissions": 505,
+        "P0": {
+          "messages": 32,
+          "delivery_ratio": 0.938,
+          "median_latency_s": 816
+        },
+        "P1": {
+          "messages": 18,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 876
+        },
+        "P2": {
+          "messages": 10,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 1096
+        },
+        "tx_per_delivered_p0": 8.8,
+        "mean_energy_per_node": 77.8,
+        "max_energy_per_node": 92.2
+      }
+    ],
+    "summary": {
+      "P0_delivery": [
+        0.97,
+        0.038
+      ],
+      "P1_delivery": [
+        0.989,
+        0.022
+      ],
+      "P2_delivery": [
+        0.953,
+        0.058
+      ],
+      "P0_median_latency_s": [
+        738.6,
+        67.369
+      ],
+      "tx_per_delivered_P0": [
+        8.72,
+        0.232
+      ],
+      "transmissions": [
+        504.6,
+        8.523
+      ],
+      "mean_energy_per_node": [
+        77.76,
+        0.049
+      ]
+    }
+  },
+  "gossip": {
+    "runs": [
+      {
+        "protocol": "gossip",
+        "seed": 1,
+        "transmissions": 906,
+        "P0": {
+          "messages": 26,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 487
+        },
+        "P1": {
+          "messages": 23,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 673
+        },
+        "P2": {
+          "messages": 11,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 516
+        },
+        "tx_per_delivered_p0": 18.3,
+        "mean_energy_per_node": 59.6,
+        "max_energy_per_node": 96.2
+      },
+      {
+        "protocol": "gossip",
+        "seed": 2,
+        "transmissions": 1637,
+        "P0": {
+          "messages": 33,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 553
+        },
+        "P1": {
+          "messages": 18,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 712
+        },
+        "P2": {
+          "messages": 9,
+          "delivery_ratio": 0.889,
+          "median_latency_s": 521
+        },
+        "tx_per_delivered_p0": 29.9,
+        "mean_energy_per_node": 72.9,
+        "max_energy_per_node": 117.6
+      },
+      {
+        "protocol": "gossip",
+        "seed": 3,
+        "transmissions": 1011,
+        "P0": {
+          "messages": 36,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 488
+        },
+        "P1": {
+          "messages": 16,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 588
+        },
+        "P2": {
+          "messages": 8,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 611
+        },
+        "tx_per_delivered_p0": 18.9,
+        "mean_energy_per_node": 61.7,
+        "max_energy_per_node": 100.3
+      },
+      {
+        "protocol": "gossip",
+        "seed": 4,
+        "transmissions": 1404,
+        "P0": {
+          "messages": 34,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 567
+        },
+        "P1": {
+          "messages": 17,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 671
+        },
+        "P2": {
+          "messages": 9,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 1112
+        },
+        "tx_per_delivered_p0": 24.1,
+        "mean_energy_per_node": 71.0,
+        "max_energy_per_node": 104.9
+      },
+      {
+        "protocol": "gossip",
+        "seed": 5,
+        "transmissions": 1940,
+        "P0": {
+          "messages": 32,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 886
+        },
+        "P1": {
+          "messages": 18,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 811
+        },
+        "P2": {
+          "messages": 10,
+          "delivery_ratio": 1.0,
+          "median_latency_s": 1399
+        },
+        "tx_per_delivered_p0": 36.5,
+        "mean_energy_per_node": 78.7,
+        "max_energy_per_node": 138.1
+      }
+    ],
+    "summary": {
+      "P0_delivery": [
+        1.0,
+        0.0
+      ],
+      "P1_delivery": [
+        1.0,
+        0.0
+      ],
+      "P2_delivery": [
+        0.978,
+        0.044
+      ],
+      "P0_median_latency_s": [
+        596.2,
+        148.55
+      ],
+      "tx_per_delivered_P0": [
+        25.54,
+        6.895
+      ],
+      "transmissions": [
+        1379.6,
+        384.983
+      ],
+      "mean_energy_per_node": [
+        68.78,
+        7.137
+      ]
+    }
+  }
+}

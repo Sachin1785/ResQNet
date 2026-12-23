@@ -1,293 +1,178 @@
-from flask import Blueprint, request, jsonify, current_app
-from iot_database import get_iot_db_connection
-from database import get_db_connection       # Only used for incident creation
-from datetime import datetime
+"""IoT sensor stream (ESP32 -> Raspberry Pi gateway -> here).
+
+* Nodes must be registered by an admin (POST /iot/configs) and send `X-Device-Key`
+  (the node key returned at registration, or the shared gateway IOT_DEVICE_KEY).
+  Unknown nodes are rejected; nothing is auto-registered at a default location.
+* Threshold breaches go through the single ingestion path (source='iot_sensor'), throttled to
+  one ingest per node/alert per minute so a stuck sensor cannot flood the incident table.
+"""
 import math
+import threading
+import time
 
-iot_bp = Blueprint('iot', __name__)
+from flask import Blueprint, jsonify, request
 
-# ─────────────────────────────────────────────────────────────
-#  POST /api/iot/stream  — Receive live data from Raspberry Pi
-# ─────────────────────────────────────────────────────────────
-@iot_bp.route('/iot/stream', methods=['POST'])
-def handle_iot_stream():
-    """
-    Receives sensor data from ESP32 (via Raspberry Pi).
+from auth.decorators import STAFF, current_user, public, require_auth
+from auth.devices import register_device, verify_iot_key
+from database import db
+from extensions import limiter
+from iot_database import get_iot_db_connection
+from services import realtime
+from services.ingest import ingest_report
+from utils.timeutil import parse, utcnow, utcnow_iso
 
-    Expected JSON:
-    {
-        "system_id":   "system1A",
-        "temperature": 30.91,
-        "pressure":    984.10,
-        "altitude":    245.60,
-        "accel_x":    -0.204,
-        "accel_y":     0.065,
-        "accel_z":    10.101,
-        "gas_voltage": 1.96,
-        "water_level": 2,
-        "rain_level":  18,
-        "timestamp":  "ISO_DATE"   (added by the Raspberry Pi gateway)
-    }
-    """
-    data = request.get_json()
-    system_id = data.get('system_id')
+iot_bp = Blueprint("iot", __name__)
+INGEST_COOLDOWN_SECONDS = 60
+_last_ingest = {}
+_lock = threading.Lock()
+THRESHOLD_FIELDS = ("threshold_gas", "threshold_temp", "threshold_water", "threshold_accl", "threshold_rain", "threshold_pressure")
 
-    if not system_id:
-        return jsonify({'success': False, 'error': 'Missing system_id'}), 400
 
-    # ── IoT DB: Read config / auto-register node ──────────────
-    iot_conn = get_iot_db_connection()
-    iot_cur  = iot_conn.cursor()
-
-    iot_cur.execute('SELECT * FROM iot_configs WHERE system_id = ?', (system_id,))
-    config = iot_cur.fetchone()
-
-    if not config:
-        iot_cur.execute('''
-            INSERT INTO iot_configs (system_id, name, lat, lng, location_name)
-            VALUES (?, ?, ?, ?, ?)
-        ''', (system_id, f'Node {system_id}', 28.6139, 77.2090, 'Auto-detected Location'))
-        iot_conn.commit()
-        iot_cur.execute('SELECT * FROM iot_configs WHERE system_id = ?', (system_id,))
-        config = iot_cur.fetchone()
-
-    config = dict(config)
-
-    # ── Compute Resultant Acceleration (m/s²) ────────────────
-    ax = data.get('accel_x', 0)
-    ay = data.get('accel_y', 0)
-    az = data.get('accel_z', 0)
-    resultant_accl = math.sqrt(ax**2 + ay**2 + az**2)
-
-    # ── Handle Gas Reading (ppm or gas_voltage) ──────────────
-    gas_val = data.get('ppm') if 'ppm' in data else data.get('gas_voltage')
-    if gas_val is None: gas_val = 0
-
-    # ── Threshold check ──────────────────────────────────────
-    alerts_triggered = []
-    if gas_val > config['threshold_gas']:
-        alerts_triggered.append(('fire', 'Gas Leak / Fire Hazard', 'critical'))
-    if data.get('temperature', 0) > config['threshold_temp']:
-        alerts_triggered.append(('fire', 'Critical High Temperature', 'high'))
-    if data.get('water_level', 0) > config['threshold_water']:
-        alerts_triggered.append(('natural_disaster', 'Flood Detection', 'high'))
-    if resultant_accl > config['threshold_accl']:
-        alerts_triggered.append(('natural_disaster', 'Seismic Activity / Earthquake', 'critical'))
-    if data.get('rain_level', 0) > config['threshold_rain']:
-        alerts_triggered.append(('natural_disaster', 'Heavy Rain Alert', 'medium'))
-
-    # ── Log Throttling ────────────────────────────────────────
-    # We broadcast LIVE data via WebSocket every time, but we 
-    # only SAVE to the database once every 2 minutes (Normal)
-    # or every 10 seconds (Alert triggered) to prevent bloat.
-    has_alert = len(alerts_triggered) > 0
-    throttle_seconds = 10 if has_alert else 120 
-    
-    # Calculate time since last log (stored in config['updated_at'])
-    # Using fromisoformat is more robust than strptime for varying SQLite formats
+def _num(data, key, default=0.0):
     try:
-        if config.get('updated_at'):
-            ts_str = config['updated_at'].replace(' ', 'T')
-            last_updated = datetime.fromisoformat(ts_str)
-        else:
-            last_updated = datetime.min
-    except Exception:
-        last_updated = datetime.min
-        
-    time_since_last = (datetime.utcnow() - last_updated).total_seconds()
-
-    if time_since_last >= throttle_seconds:
-        # ── IoT DB: Log raw reading ───────────────────────────
-        iot_cur.execute('''
-            INSERT INTO iot_logs (
-                system_id, gas, temp, water, accl,
-                pressure, altitude, rain_level, accel_x, accel_y, accel_z
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            system_id, gas_val, data.get('temperature'), data.get('water_level'),
-            round(resultant_accl, 3), data.get('pressure'), data.get('altitude'),
-            data.get('rain_level'), ax, ay, az
-        ))
-        # Update throttle timestamp
-        iot_cur.execute('UPDATE iot_configs SET updated_at = CURRENT_TIMESTAMP WHERE system_id = ?', (system_id,))
-        iot_conn.commit()
-    
-    iot_conn.close()   # ← Release IoT DB lock immediately
-
-    # ── Main DB: Create/merge incidents (only if alert) ──────
-    # This DB write is rare (only on threshold breach) so lock
-    # contention here is minimal.
-    if alerts_triggered:
-        crisis_conn = get_db_connection()
-        crisis_cur  = crisis_conn.cursor()
-
-        for incident_type, alert_title, severity in alerts_triggered:
-            crisis_cur.execute('''
-                SELECT id, report_count FROM incidents
-                WHERE type = ? AND system_id_source = ? AND status = 'active'
-            ''', (incident_type, system_id))
-
-            existing = crisis_cur.fetchone()
-
-            if existing:
-                new_count = (existing['report_count'] or 1) + 1
-                
-                # Check for cooldown on updates to PREVENT DB FLOODING
-                # Report counts update in main DB only every 1 minute
-                crisis_cur.execute('''
-                    SELECT id FROM incidents 
-                    WHERE id = ? AND updated_at < datetime('now', '-1 minutes')
-                ''', (existing['id'],))
-                can_update_main = crisis_cur.fetchone() is not None or existing['report_count'] == 1
-
-                if can_update_main:
-                    crisis_cur.execute('''
-                        UPDATE incidents SET report_count = ?, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                    ''', (new_count, existing['id']))
-                
-                # Independent 5-minute cooldown for Timeline Events (Text logs)
-                crisis_cur.execute('''
-                    SELECT id FROM incidents 
-                    WHERE id = ? AND updated_at < datetime('now', '-5 minutes')
-                ''', (existing['id'],))
-                should_add_timeline = crisis_cur.fetchone() is not None or existing['report_count'] == 1
-
-                if should_add_timeline:
-                    crisis_cur.execute('''
-                        INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-                        VALUES (?, 'sensor_update', ?, 'IoT System')
-                    ''', (existing['id'], f'Ongoing alert: {alert_title} (detected {new_count} times)'))
-            else:
-                crisis_cur.execute('''
-                    INSERT INTO incidents (
-                        title, description, type, severity, status,
-                        lat, lng, location_name, report_source, system_id_source, report_count
-                    ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, 'iot_sensor', ?, 1)
-                ''', (
-                    f'SENSORS: {alert_title} ({system_id})',
-                    f'Automated alert from sensor {system_id} at {config["location_name"]}.',
-                    incident_type, severity,
-                    config['lat'], config['lng'], config['location_name'], system_id
-                ))
-                new_id = crisis_cur.lastrowid
-                crisis_cur.execute('''
-                    INSERT INTO incident_timeline (incident_id, event_type, description, user_name)
-                    VALUES (?, 'incident_created', ?, 'IoT System')
-                ''', (new_id, f'Incident auto-detected by sensor {system_id}'))
-
-        crisis_conn.commit()
-        crisis_conn.close()  # ← Release main DB lock immediately
-
-    # ── WebSocket: Broadcast live data to dashboard ──────────
-    if hasattr(current_app, 'broadcast_event'):
-        current_app.broadcast_event('iot_data_stream', {
-            'system_id':  system_id,
-            'name':       config['name'],
-            'values': {
-                'gas':      gas_val,
-                'gas_unit': 'ppm' if 'ppm' in data else 'V',
-                'temp':     data.get('temperature'),
-                'water':    data.get('water_level'),
-                'accl':     round(resultant_accl, 3),
-                'pressure': data.get('pressure'),
-                'altitude': data.get('altitude'),
-                'rain':     data.get('rain_level'),
-                'accel_x':  ax,
-                'accel_y':  ay,
-                'accel_z':  az
-            },
-            'alerts':    [a[1] for a in alerts_triggered],
-            'location': {
-                'lat':  config['lat'],
-                'lng':  config['lng'],
-                'name': config['location_name']
-            },
-            'timestamp': datetime.utcnow().isoformat()
-        })
-
-    return jsonify({'success': True, 'alerts_triggered': len(alerts_triggered)}), 200
+        v = data.get(key, default)
+        return float(v) if v is not None else default
+    except (TypeError, ValueError):
+        return default
 
 
-# ─────────────────────────────────────────────────────────────
-#  GET /api/iot/configs — Fetch all node configurations
-# ─────────────────────────────────────────────────────────────
-@iot_bp.route('/iot/configs', methods=['GET'])
+def evaluate_thresholds(config, data):
+    ax, ay, az = _num(data, "accel_x"), _num(data, "accel_y"), _num(data, "accel_z")
+    accl = math.sqrt(ax ** 2 + ay ** 2 + az ** 2)
+    gas = _num(data, "ppm") if "ppm" in data else _num(data, "gas_voltage")
+    alerts = []
+    if gas > config["threshold_gas"]:
+        alerts.append(("hazmat", "Gas Leak / Fire Hazard", "critical"))
+    if _num(data, "temperature") > config["threshold_temp"]:
+        alerts.append(("fire", "Critical High Temperature", "high"))
+    if _num(data, "water_level") > config["threshold_water"]:
+        alerts.append(("flood", "Flood Detection", "high"))
+    if accl > config["threshold_accl"]:
+        alerts.append(("earthquake", "Seismic Activity / Earthquake", "critical"))
+    if _num(data, "rain_level") > config["threshold_rain"]:
+        alerts.append(("natural_disaster", "Heavy Rain Alert", "medium"))
+    return alerts, gas, accl, (ax, ay, az)
+
+
+@iot_bp.route("/iot/stream", methods=["POST"])
+@public("IoT gateway; authenticated by X-Device-Key")
+@limiter.limit("600 per minute")
+def handle_iot_stream():
+    data = request.get_json(silent=True) or {}
+    system_id = data.get("system_id")
+    if not system_id:
+        return jsonify(success=False, error="Missing system_id"), 400
+    iot_conn = get_iot_db_connection()
+    try:
+        config = iot_conn.execute("SELECT * FROM iot_configs WHERE system_id = ?", (system_id,)).fetchone()
+        if not config:
+            return jsonify(success=False, error="unknown node; register it first"), 403
+        if not verify_iot_key(system_id):
+            return jsonify(success=False, error="invalid device key"), 401
+        config = dict(config)
+        alerts, gas, accl, (ax, ay, az) = evaluate_thresholds(config, data)
+        throttle = 10 if alerts else 120
+        last = parse(config["updated_at"]) if config.get("updated_at") else None
+        if last is None or (utcnow() - last).total_seconds() >= throttle:
+            iot_conn.execute(
+                """INSERT INTO iot_logs (system_id, gas, temp, water, accl, pressure, altitude, rain_level, accel_x, accel_y, accel_z, timestamp)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (system_id, gas, data.get("temperature"), data.get("water_level"), round(accl, 3), data.get("pressure"),
+                 data.get("altitude"), data.get("rain_level"), ax, ay, az, utcnow_iso()),
+            )
+            iot_conn.execute("UPDATE iot_configs SET updated_at = ? WHERE system_id = ?", (utcnow_iso(), system_id))
+            iot_conn.commit()
+    finally:
+        iot_conn.close()
+
+    incident_ids = []
+    for itype, title, severity in alerts:
+        key = (system_id, title)
+        with _lock:
+            if time.time() - _last_ingest.get(key, 0) < INGEST_COOLDOWN_SECONDS:
+                continue
+            _last_ingest[key] = time.time()
+        result = ingest_report(
+            source="iot_sensor", type=itype, severity=severity, lat=config["lat"], lng=config["lng"],
+            title=f"SENSORS: {title} ({system_id})",
+            description=f"Automated alert from sensor {system_id} at {config['location_name']}.",
+            location_name=config["location_name"], reporter_device=system_id, system_id_source=system_id,
+            payload={"reading": data, "alert": title},
+        )
+        incident_ids.append(result.incident_id)
+
+    realtime.emit("iot_data_stream", {
+        "system_id": system_id, "name": config["name"],
+        "values": {"gas": gas, "gas_unit": "ppm" if "ppm" in data else "V", "temp": data.get("temperature"),
+                   "water": data.get("water_level"), "accl": round(accl, 3), "pressure": data.get("pressure"),
+                   "altitude": data.get("altitude"), "rain": data.get("rain_level"),
+                   "accel_x": ax, "accel_y": ay, "accel_z": az},
+        "alerts": [a[1] for a in alerts],
+        "location": {"lat": config["lat"], "lng": config["lng"], "name": config["location_name"]},
+        "timestamp": utcnow_iso(),
+    }, audience="staff")
+    return jsonify(success=True, alerts_triggered=len(alerts), incident_ids=incident_ids)
+
+
+@iot_bp.route("/iot/configs", methods=["GET"])
+@require_auth(STAFF)
 def get_iot_configs():
     conn = get_iot_db_connection()
-    cur  = conn.cursor()
-    cur.execute('SELECT * FROM iot_configs ORDER BY created_at DESC')
-    configs = [dict(row) for row in cur.fetchall()]
-    conn.close()
-    return jsonify({'success': True, 'configs': configs})
+    try:
+        configs = [dict(r) for r in conn.execute("SELECT * FROM iot_configs ORDER BY created_at DESC")]
+    finally:
+        conn.close()
+    return jsonify(success=True, configs=configs)
 
 
-# ─────────────────────────────────────────────────────────────
-#  POST /api/iot/configs — Upsert a node configuration
-# ─────────────────────────────────────────────────────────────
-@iot_bp.route('/iot/configs', methods=['POST'])
+@iot_bp.route("/iot/configs", methods=["POST"])
+@require_auth(["admin"])
 def update_iot_config():
-    data      = request.get_json()
-    system_id = data.get('system_id')
-
+    """Register or update a node. A new node gets a device key, returned once."""
+    data = request.get_json(silent=True) or {}
+    system_id = (data.get("system_id") or "").strip()
     if not system_id:
-        return jsonify({'success': False, 'error': 'Missing system_id'}), 400
-
+        return jsonify(success=False, error="Missing system_id"), 400
     conn = get_iot_db_connection()
-    cur  = conn.cursor()
-
-    cur.execute('SELECT id FROM iot_configs WHERE system_id = ?', (system_id,))
-    exists = cur.fetchone()
-    now    = datetime.utcnow().isoformat()
-
-    if exists:
-        cur.execute('''
-            UPDATE iot_configs
-            SET name = ?, lat = ?, lng = ?, location_name = ?,
-                threshold_gas = ?, threshold_temp = ?, threshold_water = ?,
-                threshold_accl = ?, threshold_rain = ?, threshold_pressure = ?,
-                updated_at = ?
-            WHERE system_id = ?
-        ''', (
-            data.get('name'), data.get('lat'), data.get('lng'), data.get('location_name'),
-            data.get('threshold_gas'), data.get('threshold_temp'), data.get('threshold_water'),
-            data.get('threshold_accl'), data.get('threshold_rain'), data.get('threshold_pressure'),
-            now, system_id
-        ))
-    else:
-        cur.execute('''
-            INSERT INTO iot_configs (
-                system_id, name, lat, lng, location_name,
-                threshold_gas, threshold_temp, threshold_water,
-                threshold_accl, threshold_rain, threshold_pressure
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            system_id, data.get('name'), data.get('lat'), data.get('lng'),
-            data.get('location_name'), data.get('threshold_gas', 2.5),
-            data.get('threshold_temp', 50.0), data.get('threshold_water', 20.0),
-            data.get('threshold_accl', 15.0), data.get('threshold_rain', 50.0),
-            data.get('threshold_pressure', 1050.0)
-        ))
-
-    conn.commit()
-    conn.close()
-    return jsonify({'success': True})
+    try:
+        exists = conn.execute("SELECT * FROM iot_configs WHERE system_id = ?", (system_id,)).fetchone()
+        if not exists and (data.get("lat") is None or data.get("lng") is None):
+            return jsonify(success=False, error="lat and lng are required to register a node"), 400
+        if exists:
+            fields = [f for f in ("name", "lat", "lng", "location_name", *THRESHOLD_FIELDS) if f in data]
+            if fields:
+                conn.execute(
+                    f"UPDATE iot_configs SET {', '.join(f + ' = ?' for f in fields)}, updated_at = ? WHERE system_id = ?",
+                    (*[data[f] for f in fields], utcnow_iso(), system_id),
+                )
+        else:
+            conn.execute(
+                f"""INSERT INTO iot_configs (system_id, name, lat, lng, location_name, {', '.join(THRESHOLD_FIELDS)})
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (system_id, data.get("name") or f"Node {system_id}", data["lat"], data["lng"], data.get("location_name"),
+                 data.get("threshold_gas", 2.5), data.get("threshold_temp", 50.0), data.get("threshold_water", 20.0),
+                 data.get("threshold_accl", 15.0), data.get("threshold_rain", 50.0), data.get("threshold_pressure", 1050.0)),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    body = {"success": True, "system_id": system_id}
+    if not exists or data.get("rotate_key"):
+        with db() as mconn:
+            body["device_key"] = register_device(mconn, system_id, "iot_node", data.get("name"), current_user()["user_id"])
+            mconn.commit()
+    return jsonify(body), 201 if not exists else 200
 
 
-# ─────────────────────────────────────────────────────────────
-#  GET /api/iot/logs/<system_id> — Fetch historical sensor data
-# ─────────────────────────────────────────────────────────────
-@iot_bp.route('/iot/logs/<system_id>', methods=['GET'])
+@iot_bp.route("/iot/logs/<system_id>", methods=["GET"])
+@require_auth(STAFF)
 def get_iot_logs(system_id):
-    limit = request.args.get('limit', 100, type=int)
-    conn  = get_iot_db_connection()
-    cur   = conn.cursor()
-    cur.execute('''
-        SELECT * FROM iot_logs
-        WHERE system_id = ?
-        ORDER BY timestamp DESC
-        LIMIT ?
-    ''', (system_id, limit))
-    logs = [dict(row) for row in cur.fetchall()]
-    conn.close()
-    return jsonify({'success': True, 'logs': logs})
+    limit = min(request.args.get("limit", 100, type=int), 1000)
+    conn = get_iot_db_connection()
+    try:
+        logs = [dict(r) for r in conn.execute(
+            "SELECT * FROM iot_logs WHERE system_id = ? ORDER BY timestamp DESC LIMIT ?", (system_id, limit)
+        )]
+    finally:
+        conn.close()
+    return jsonify(success=True, logs=logs)

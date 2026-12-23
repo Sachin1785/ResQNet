@@ -1,42 +1,84 @@
-import sqlite3
-from datetime import datetime
-from config import Config
+"""SQLite access, schema and versioned migrations.
 
-def get_db_connection():
-    """Create and return a database connection with WAL mode enabled"""
-    conn = sqlite3.connect(Config.DATABASE_PATH, timeout=30)
-    # Enable Write-Ahead Logging (WAL) for better concurrency
-    conn.execute('PRAGMA journal_mode=WAL')
-    # Extra safety for busy timeouts
-    conn.execute('PRAGMA busy_timeout=30000')
+* Fresh databases get the latest schema directly.
+* A legacy (pre-migration) database is detected by `users.password` and upgraded in place:
+  passwords are hashed, role `user` becomes `dispatcher`, timestamps are normalised to UTC Z,
+  and the new tables (report_events, verifications, assignments, jobs, ...) are created.
+
+Every connection is short-lived. Use `db()` so connections are always closed.
+"""
+import logging
+import os
+import secrets
+import sqlite3
+from contextlib import contextmanager
+
+from werkzeug.security import generate_password_hash
+
+from config import Config
+from utils.timeutil import normalize_legacy, utcnow_iso
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 2
+TS = "TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+
+
+def get_db_connection(path=None):
+    conn = sqlite3.connect(path or Config.DATABASE_PATH, timeout=30)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.row_factory = sqlite3.Row
     return conn
 
-def init_db():
-    """Initialize the database with all required tables"""
+
+@contextmanager
+def db():
+    """Connection that is always closed. Commit explicitly; uncommitted work is rolled back."""
     conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Users table for authentication
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS users (
+    try:
+        yield conn
+    finally:
+        try:
+            conn.rollback()
+        finally:
+            conn.close()
+
+
+@contextmanager
+def write_txn():
+    """BEGIN IMMEDIATE transaction: takes the write lock up front so check-then-write is atomic."""
+    conn = get_db_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+# --------------------------------------------------------------------------- schema
+
+TABLES = {
+    "users": f"""
+        CREATE TABLE users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT UNIQUE NOT NULL,
-            password TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
             name TEXT NOT NULL,
-            role TEXT NOT NULL CHECK(role IN ('user', 'responder')),
+            role TEXT NOT NULL CHECK(role IN ('citizen','responder','dispatcher','admin')),
             email TEXT,
             phone TEXT,
             avatar TEXT,
             status TEXT DEFAULT 'active',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            last_login TIMESTAMP
-        )
-    ''')
-    
-    # Incidents table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS incidents (
+            created_at {TS},
+            last_login TEXT
+        )""",
+    "incidents": f"""
+        CREATE TABLE incidents (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL,
             description TEXT,
@@ -46,25 +88,27 @@ def init_db():
             lat REAL NOT NULL,
             lng REAL NOT NULL,
             location_name TEXT,
+            location_confidence TEXT DEFAULT 'exact',
             report_source TEXT,
             reported_by INTEGER,
             reporter_phone TEXT,
             victims_count INTEGER DEFAULT 0,
             report_count INTEGER DEFAULT 1,
             sosmesh_messages TEXT,
+            trust_state TEXT NOT NULL DEFAULT 'pending',
+            trust_override TEXT,
+            dispatchable INTEGER NOT NULL DEFAULT 0,
             is_verified INTEGER DEFAULT 0,
             verification_score INTEGER DEFAULT 0,
             ai_analysis TEXT,
+            ai_severity_suggestion TEXT,
             system_id_source TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            resolved_at TIMESTAMP
-        )
-    ''')
-    
-    # Personnel table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS personnel (
+            created_at {TS},
+            updated_at {TS},
+            resolved_at TEXT
+        )""",
+    "personnel": f"""
+        CREATE TABLE personnel (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER,
             name TEXT NOT NULL,
@@ -73,16 +117,13 @@ def init_db():
             lat REAL,
             lng REAL,
             assigned_incident_id INTEGER,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at {TS},
+            updated_at {TS},
             FOREIGN KEY (user_id) REFERENCES users(id),
             FOREIGN KEY (assigned_incident_id) REFERENCES incidents(id)
-        )
-    ''')
-    
-    # Resources table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS resources (
+        )""",
+    "resources": f"""
+        CREATE TABLE resources (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             type TEXT NOT NULL,
@@ -91,15 +132,12 @@ def init_db():
             lng REAL DEFAULT 0,
             is_public BOOLEAN DEFAULT 0,
             assigned_incident_id INTEGER,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at {TS},
+            updated_at {TS},
             FOREIGN KEY (assigned_incident_id) REFERENCES incidents(id)
-        )
-    ''')
-    
-    # Communications table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS communications (
+        )""",
+    "communications": f"""
+        CREATE TABLE communications (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             incident_id INTEGER,
             sender_id INTEGER,
@@ -107,15 +145,12 @@ def init_db():
             message TEXT NOT NULL,
             type TEXT DEFAULT 'text',
             read_status BOOLEAN DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at {TS},
             FOREIGN KEY (incident_id) REFERENCES incidents(id),
             FOREIGN KEY (sender_id) REFERENCES users(id)
-        )
-    ''')
-    
-    # Alerts table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS alerts (
+        )""",
+    "alerts": f"""
+        CREATE TABLE alerts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             incident_id INTEGER,
             lat REAL NOT NULL,
@@ -123,15 +158,12 @@ def init_db():
             radius REAL NOT NULL,
             message TEXT NOT NULL,
             severity TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            expires_at TIMESTAMP,
+            created_at {TS},
+            expires_at TEXT,
             FOREIGN KEY (incident_id) REFERENCES incidents(id)
-        )
-    ''')
-    
-    # Incident timeline/history table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS incident_timeline (
+        )""",
+    "incident_timeline": f"""
+        CREATE TABLE incident_timeline (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             incident_id INTEGER NOT NULL,
             event_type TEXT NOT NULL,
@@ -139,14 +171,11 @@ def init_db():
             user_id INTEGER,
             user_name TEXT,
             metadata TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at {TS},
             FOREIGN KEY (incident_id) REFERENCES incidents(id)
-        )
-    ''')
-    
-    # File attachments table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS attachments (
+        )""",
+    "attachments": f"""
+        CREATE TABLE attachments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             incident_id INTEGER NOT NULL,
             filename TEXT NOT NULL,
@@ -154,14 +183,14 @@ def init_db():
             file_type TEXT NOT NULL,
             file_size INTEGER,
             uploaded_by INTEGER,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            sha256 TEXT,
+            phash TEXT,
+            exif_json TEXT,
+            created_at {TS},
             FOREIGN KEY (incident_id) REFERENCES incidents(id)
-        )
-    ''')
-    
-    # Geofence zones table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS geofence_zones (
+        )""",
+    "geofence_zones": f"""
+        CREATE TABLE geofence_zones (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             incident_id INTEGER,
             name TEXT NOT NULL,
@@ -170,14 +199,12 @@ def init_db():
             radius REAL NOT NULL,
             zone_type TEXT NOT NULL,
             active BOOLEAN DEFAULT 1,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_by INTEGER,
+            created_at {TS},
             FOREIGN KEY (incident_id) REFERENCES incidents(id)
-        )
-    ''')
-    
-    # Notifications table
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS notifications (
+        )""",
+    "notifications": f"""
+        CREATE TABLE notifications (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER,
             incident_id INTEGER,
@@ -186,108 +213,284 @@ def init_db():
             type TEXT NOT NULL,
             priority TEXT NOT NULL,
             read_status BOOLEAN DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at {TS},
             FOREIGN KEY (incident_id) REFERENCES incidents(id)
-        )
-    ''')
-    
-    # IoT Configs table for thresholds and locations
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS iot_configs (
+        )""",
+    # ---- new in schema v2 -------------------------------------------------
+    "report_events": f"""
+        CREATE TABLE report_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            system_id TEXT UNIQUE NOT NULL,
+            source TEXT NOT NULL,
+            external_id TEXT,
+            incident_id INTEGER,
+            status TEXT NOT NULL,
+            reporter_key TEXT,
+            payload_json TEXT,
+            received_at {TS},
+            UNIQUE (source, external_id),
+            FOREIGN KEY (incident_id) REFERENCES incidents(id)
+        )""",
+    "verifications": f"""
+        CREATE TABLE verifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attachment_id INTEGER,
+            incident_id INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            model_version TEXT,
+            threshold_version TEXT,
+            verdict TEXT NOT NULL CHECK(verdict IN ('match','mismatch','abstain','fraud','error')),
+            score REAL,
+            ird_score REAL,
+            is_primary INTEGER NOT NULL DEFAULT 0,
+            severity_estimate TEXT,
+            raw_json TEXT,
+            latency_ms INTEGER,
+            created_at {TS},
+            FOREIGN KEY (incident_id) REFERENCES incidents(id),
+            FOREIGN KEY (attachment_id) REFERENCES attachments(id)
+        )""",
+    "assignments": f"""
+        CREATE TABLE assignments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            incident_id INTEGER NOT NULL,
+            personnel_id INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('dispatched','accepted','en_route','on_scene','completed','declined','cancelled')),
+            assigned_by TEXT NOT NULL DEFAULT 'dispatcher',
+            decision_layer TEXT,
+            dispatched_at {TS},
+            accepted_at TEXT,
+            en_route_at TEXT,
+            on_scene_at TEXT,
+            completed_at TEXT,
+            declined_at TEXT,
+            cancelled_at TEXT,
+            decline_reason TEXT,
+            FOREIGN KEY (incident_id) REFERENCES incidents(id),
+            FOREIGN KEY (personnel_id) REFERENCES personnel(id)
+        )""",
+    "jobs": f"""
+        CREATE TABLE jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','done','dead')),
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 5,
+            next_run_at {TS},
+            locked_at TEXT,
+            last_error TEXT,
+            created_at {TS},
+            updated_at {TS}
+        )""",
+    "devices": f"""
+        CREATE TABLE devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT UNIQUE NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('mesh_gateway','iot_node')),
+            secret TEXT NOT NULL,
             name TEXT,
-            lat REAL,
-            lng REAL,
-            location_name TEXT,
-            threshold_gas REAL DEFAULT 2.5,
-            threshold_temp REAL DEFAULT 50.0,
-            threshold_water REAL DEFAULT 20.0,
-            threshold_accl REAL DEFAULT 15.0,
-            threshold_rain REAL DEFAULT 50.0,
-            threshold_pressure REAL DEFAULT 1050.0,
-            is_active INTEGER DEFAULT 1,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-
-    # IoT Logs table for historical sensor data
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS iot_logs (
+            registered_by INTEGER,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at {TS}
+        )""",
+    "mesh_bundles": f"""
+        CREATE TABLE mesh_bundles (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            system_id TEXT NOT NULL,
-            gas REAL,
-            temp REAL,
-            water REAL,
-            accl REAL,
-            pressure REAL,
-            altitude REAL,
-            rain_level REAL,
-            accel_x REAL,
-            accel_y REAL,
-            accel_z REAL,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (system_id) REFERENCES iot_configs(system_id)
+            msg_id TEXT UNIQUE NOT NULL,
+            bundle_hash TEXT,
+            origin_device_id TEXT,
+            gateway_device_id TEXT,
+            priority TEXT,
+            hop_count INTEGER,
+            payload_json TEXT,
+            ack_status TEXT,
+            incident_id INTEGER,
+            received_at {TS},
+            FOREIGN KEY (incident_id) REFERENCES incidents(id)
+        )""",
+    "revoked_tokens": """
+        CREATE TABLE revoked_tokens (
+            jti TEXT PRIMARY KEY,
+            expires_at TEXT NOT NULL
+        )""",
+}
+
+INDEXES = [
+    "CREATE INDEX IF NOT EXISTS ix_incidents_status_type_created ON incidents(status, type, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_incidents_lat_lng ON incidents(lat, lng)",
+    "CREATE INDEX IF NOT EXISTS ix_personnel_assigned ON personnel(assigned_incident_id)",
+    "CREATE INDEX IF NOT EXISTS ix_personnel_user ON personnel(user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_resources_assigned ON resources(assigned_incident_id)",
+    "CREATE INDEX IF NOT EXISTS ix_timeline_incident_created ON incident_timeline(incident_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_attachments_incident ON attachments(incident_id)",
+    "CREATE INDEX IF NOT EXISTS ix_report_events_incident ON report_events(incident_id)",
+    "CREATE INDEX IF NOT EXISTS ix_verifications_incident ON verifications(incident_id)",
+    "CREATE INDEX IF NOT EXISTS ix_assignments_incident ON assignments(incident_id, state)",
+    "CREATE INDEX IF NOT EXISTS ix_assignments_personnel ON assignments(personnel_id, state)",
+    "CREATE INDEX IF NOT EXISTS ix_jobs_state_next ON jobs(state, next_run_at)",
+    "CREATE INDEX IF NOT EXISTS ix_comms_incident ON communications(incident_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_attachments_phash ON attachments(phash)",
+]
+
+# Columns holding timestamps in legacy tables, used by the v1 -> v2 migration.
+TIMESTAMP_COLUMNS = {
+    "users": ["created_at", "last_login"],
+    "incidents": ["created_at", "updated_at", "resolved_at"],
+    "personnel": ["created_at", "updated_at"],
+    "resources": ["created_at", "updated_at"],
+    "communications": ["created_at"],
+    "alerts": ["created_at", "expires_at"],
+    "incident_timeline": ["created_at"],
+    "attachments": ["created_at"],
+    "geofence_zones": ["created_at"],
+    "notifications": ["created_at"],
+}
+
+
+def _columns(conn, table):
+    return [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+
+
+def _table_exists(conn, table):
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone() is not None
+
+
+def current_version(conn):
+    if not _table_exists(conn, "schema_migrations"):
+        if _table_exists(conn, "users"):
+            return 1  # legacy database created by the old init_db()
+        return 0
+    row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+    return row[0] or 0
+
+
+def _record_version(conn, version):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT)"
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+        (version, utcnow_iso()),
+    )
+
+
+def _create_latest(conn):
+    for ddl in TABLES.values():
+        conn.execute(ddl)
+    for ddl in INDEXES:
+        conn.execute(ddl)
+    _record_version(conn, SCHEMA_VERSION)
+
+
+def _migrate_v1_to_v2(conn):
+    """Rebuild every legacy table with the v2 DDL, converting data on the way."""
+    conn.execute("PRAGMA legacy_alter_table=ON")  # keep FK text references pointing at final names
+    for table, ddl in TABLES.items():
+        if not _table_exists(conn, table):
+            conn.execute(ddl)
+            continue
+        legacy = f"_legacy_{table}"
+        conn.execute(f"ALTER TABLE {table} RENAME TO {legacy}")
+        conn.execute(ddl)
+        old_cols = _columns(conn, legacy)
+        new_cols = _columns(conn, table)
+        rows = conn.execute(f"SELECT * FROM {legacy}").fetchall()
+        for row in rows:
+            data = {c: row[c] for c in old_cols if c in new_cols}
+            for col in TIMESTAMP_COLUMNS.get(table, []):
+                if col in data:
+                    data[col] = normalize_legacy(data[col], naive_is_local=True)
+            if table == "users":
+                data["password_hash"] = generate_password_hash(row["password"], method=Config.PASSWORD_HASH_METHOD)
+                data["role"] = "dispatcher" if row["role"] == "user" else row["role"]
+            if table == "incidents":
+                verified = row["is_verified"] if "is_verified" in old_cols else 0
+                data["trust_state"] = {1: "trusted", -1: "suspected_fraud"}.get(verified, "pending")
+                data["dispatchable"] = 1 if verified == 1 else 0
+            cols = ", ".join(data)
+            marks = ", ".join("?" for _ in data)
+            conn.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", list(data.values()))
+        conn.execute(f"DROP TABLE {legacy}")
+    # Legacy assignments live only on personnel.assigned_incident_id. Backfill rows so the
+    # lifecycle and the dispatch worker see them.
+    for p in conn.execute(
+        "SELECT id, assigned_incident_id, status FROM personnel WHERE assigned_incident_id IS NOT NULL"
+    ).fetchall():
+        state = {"en-route": "en_route", "on-scene": "on_scene"}.get(p["status"], "accepted")
+        conn.execute(
+            "INSERT INTO assignments (incident_id, personnel_id, state, assigned_by) VALUES (?, ?, ?, 'legacy')",
+            (p["assigned_incident_id"], p["id"], state),
         )
-    ''')
-    
-    conn.commit()
-    conn.close()
-    print("✅ Database initialized successfully!")
+    conn.execute("PRAGMA legacy_alter_table=OFF")
+    for ddl in INDEXES:
+        conn.execute(ddl)
+    _record_version(conn, 2)
 
-def seed_sample_data():
-    """Seed database with ONLY user accounts for authentication"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Check if users already exist
-    cursor.execute('SELECT COUNT(*) FROM users')
-    if cursor.fetchone()[0] > 0:
-        print("⚠️  Users already exist. Skipping seed.")
+
+def init_db(path=None):
+    """Create or upgrade the database to SCHEMA_VERSION. Safe to call on every start."""
+    conn = get_db_connection(path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        version = current_version(conn)
+        if version == 0:
+            _create_latest(conn)
+            log.info("database created at schema v%s", SCHEMA_VERSION)
+        elif version == 1:
+            _migrate_v1_to_v2(conn)
+            log.info("database migrated v1 -> v2")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
         conn.close()
-        return
-    
-    print("🌱 Seeding user accounts...")
-    
-    # Sample users (3 regular users)
-    # Password is 'password123' for all (in production, use proper hashing!)
-    users = [
-        ('user1', 'password123', 'Command Center Admin', 'user', 'admin@crisis.com', '+91-9876543210'),
-        ('user2', 'password123', 'Operations Manager', 'user', 'ops@crisis.com', '+91-9876543211'),
-        ('user3', 'password123', 'Dispatch Coordinator', 'user', 'dispatch@crisis.com', '+91-9876543212'),
-    ]
-    
-    cursor.executemany('''
-        INSERT INTO users (username, password, name, role, email, phone)
-        VALUES (?, ?, ?, ?, ?, ?)
-    ''', users)
-    
-    # Sample responders (5 responders)
-    responders = [
-        ('responder1', 'password123', 'Firefighter John', 'responder', 'john@crisis.com', '+91-9876543220'),
-        ('responder2', 'password123', 'Paramedic Sarah', 'responder', 'sarah@crisis.com', '+91-9876543221'),
-        ('responder3', 'password123', 'Officer Mike', 'responder', 'mike@crisis.com', '+91-9876543222'),
-        ('responder4', 'password123', 'Hazmat Specialist Lisa', 'responder', 'lisa@crisis.com', '+91-9876543223'),
-        ('responder5', 'password123', 'EMT David', 'responder', 'david@crisis.com', '+91-9876543224'),
-    ]
-    
-    cursor.executemany('''
-        INSERT INTO users (username, password, name, role, email, phone)
-        VALUES (?, ?, ?, ?, ?, ?)
-    ''', responders)
-    
-    conn.commit()
-    conn.close()
-    
-    print(f"✅ Created {len(users)} users and {len(responders)} responders")
-    print("📝 NO mock incidents, personnel, or resources were created")
-    print("   All data will be created through the application")
-    print("\n👥 Login Credentials:")
-    print("   Users: user1-3 / password123")
-    print("   Responders: responder1-5 / password123")
 
 
-if __name__ == '__main__':
+def seed_sample_data(path=None):
+    """Seed login accounts once. Passwords come from RESQNET_SEED_PASSWORD or are random."""
+    conn = get_db_connection(path)
+    try:
+        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
+            return {}
+        fixed = os.getenv("RESQNET_SEED_PASSWORD")
+        accounts = [
+            ("admin", "System Administrator", "admin", "admin@resqnet.local", None),
+            ("user1", "Command Center Dispatcher", "dispatcher", "dispatch1@resqnet.local", None),
+            ("user2", "Operations Manager", "dispatcher", "ops@resqnet.local", None),
+            ("user3", "Dispatch Coordinator", "dispatcher", "dispatch3@resqnet.local", None),
+            ("responder1", "Firefighter John", "responder", None, "Firefighter"),
+            ("responder2", "Paramedic Sarah", "responder", None, "Paramedic"),
+            ("responder3", "Officer Mike", "responder", None, "Police Officer"),
+            ("responder4", "Hazmat Specialist Lisa", "responder", None, "Hazmat Specialist"),
+            ("responder5", "EMT David", "responder", None, "Paramedic"),
+        ]
+        created = {}
+        for username, name, role, email, personnel_role in accounts:
+            password = fixed or secrets.token_urlsafe(9)
+            cur = conn.execute(
+                "INSERT INTO users (username, password_hash, name, role, email) VALUES (?, ?, ?, ?, ?)",
+                (username, generate_password_hash(password, method=Config.PASSWORD_HASH_METHOD), name, role, email),
+            )
+            if personnel_role:
+                conn.execute(
+                    "INSERT INTO personnel (user_id, name, role, status) VALUES (?, ?, ?, 'available')",
+                    (cur.lastrowid, name, personnel_role),
+                )
+            created[username] = password
+        conn.commit()
+        if not fixed:
+            # Printed once on first start so the operator can log in; never stored in plain text.
+            print("Seeded accounts (shown once, change them after first login):")
+            for username, password in created.items():
+                print(f"  {username:<12} {password}")
+        return created
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
     init_db()
     seed_sample_data()

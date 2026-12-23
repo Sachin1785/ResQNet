@@ -1,7 +1,5 @@
 import os
 import time
-import threading
-import queue
 from google import genai
 from google.genai import types
 from elevenlabs.client import ElevenLabs
@@ -21,7 +19,7 @@ GEMINI_MODEL = "gemini-flash-latest" # Using Flash for fast dispatch responses
 
 # System Prompt for Arya Dispatcher
 SYSTEM_PROMPT = """
-You are Arya, the ResQNet Emergency Dispatcher. 
+You are Arya, the ResQNet Emergency Dispatcher.
 Your goal is to understand the user's emergency situation, gather necessary details, and provide a single relevant safety tip.
 
 STRICT RULES:
@@ -46,15 +44,15 @@ class VoiceBot:
     def __init__(self):
         self.recognizer = sr.Recognizer()
         self.microphone = sr.Microphone()
-        
+
         # Initialize Gemini
         if not GEMINI_API_KEY:
             print("⚠️ Warning: No GEMINI_API_KEY found.")
         self.client = genai.Client(api_key=GEMINI_API_KEY)
-        
+
         # Initialize Chat History
         self.messages = []
-        
+
         # Initialize ElevenLabs Client
         if not ELEVENLABS_API_KEY:
             print("⚠️ Warning: No ElevenLabs API Key found.")
@@ -87,7 +85,7 @@ class VoiceBot:
             contents = []
             for msg in self.messages:
                 role = "user" if msg['role'] == "user" else "model"
-                
+
                 if contents and contents[-1].role == role:
                     contents[-1].parts.append(types.Part.from_text(text="\n" + msg['content']))
                 else:
@@ -95,7 +93,7 @@ class VoiceBot:
                         role=role,
                         parts=[types.Part.from_text(text=msg['content'])]
                     ))
-                    
+
             # Add current user message
             if contents and contents[-1].role == "user":
                 contents[-1].parts.append(types.Part.from_text(text="\n" + text))
@@ -104,7 +102,7 @@ class VoiceBot:
                     role="user",
                     parts=[types.Part.from_text(text=text)]
                 ))
-            
+
             response_text = ""
             # Using the stream as requested in snippet
             for chunk in self.client.models.generate_content_stream(
@@ -117,10 +115,10 @@ class VoiceBot:
             ):
                 if chunk.text:
                     response_text += chunk.text
-            
+
             self.messages.append({"role": "user", "content": text})
             self.messages.append({"role": "model", "content": response_text})
-            
+
             return response_text
         except Exception as e:
             print(f"❌ Gemini Error: {e}")
@@ -145,22 +143,22 @@ class VoiceBot:
     def run(self):
         print("🚀 Arya Emergency Voice Bot (Gemini Powered) is Active.")
         print("-----------------------------------------------------")
-        
+
         # Initial greeting
         initial_greeting = "This is Arya from the ResQNet Emergency Dispatch. What is the nature of your emergency?"
         self.speak(initial_greeting)
-        
+
         while True:
             user_input = self.listen()
             if user_input:
                 ai_text = self.get_ai_response(user_input)
                 self.speak(ai_text)
-                
+
                 # Check if incident is resolved/logged
                 if "report has been recorded" in ai_text.lower():
                     print("\n✅ Incident Logged. Ending call.")
                     break
-            
+
             time.sleep(0.1)
 
 if __name__ == "__main__":

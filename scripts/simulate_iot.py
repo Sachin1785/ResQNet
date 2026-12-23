@@ -5,7 +5,12 @@ import random
 from datetime import datetime
 
 # Configuration
-SERVER_URL = "http://localhost:5000/api/iot/stream"
+import os
+
+# Set RESQNET_API_URL (e.g. https://<host>/api) and IOT_DEVICE_KEY (shared gateway key, or the node
+# key returned when an admin registered the node). Nodes must be registered before they stream.
+SERVER_URL = os.getenv("RESQNET_API_URL", "http://localhost:5000/api").rstrip("/") + "/iot/stream"
+DEVICE_HEADERS = {"X-Device-Key": os.getenv("IOT_DEVICE_KEY", "")}
 
 # Sample System IDs to simulate
 SYSTEM_IDS = ["SN_FIRE_001", "SN_GAS_A1", "SN_WATER_01"]
@@ -42,7 +47,7 @@ def run_simulation(duration_seconds=60, interval=2):
                     print(f"🔥 [ALERT SIM] Triggering Gas Breach for {system_id}")
                 
                 try:
-                    response = requests.post(SERVER_URL, json=payload, timeout=5)
+                    response = requests.post(SERVER_URL, json=payload, headers=DEVICE_HEADERS, timeout=5)
                     if response.status_code == 200:
                         res_json = response.json()
                         alerts = res_json.get('alerts_triggered', 0)

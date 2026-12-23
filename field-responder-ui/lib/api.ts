@@ -1,28 +1,8 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+import { authFetch } from './auth';
 
-// Fetch wrapper with error handling
+// Every call carries the bearer token and refreshes once on 401 (lib/auth.ts).
 async function fetchAPI(endpoint: string, options: RequestInit = {}) {
-    const url = `${API_BASE_URL}${endpoint}`;
-
-    try {
-        const response = await fetch(url, {
-            ...options,
-            headers: {
-                'Content-Type': 'application/json',
-                'ngrok-skip-browser-warning': 'true',
-                ...options.headers,
-            },
-        });
-
-        if (!response.ok) {
-            throw new Error(`API Error: ${response.status} ${response.statusText}`);
-        }
-
-        return await response.json();
-    } catch (error) {
-        console.error('API Error:', error);
-        throw error;
-    }
+    return authFetch(endpoint, options);
 }
 
 // Incidents API
@@ -65,21 +45,10 @@ export const incidentsAPI = {
     uploadFile: async (id: number, file: File) => {
         const formData = new FormData();
         formData.append('file', file);
-
-        const response = await fetch(`${API_BASE_URL}/incidents/${id}/upload`, {
-            method: 'POST',
-            headers: {
-                'ngrok-skip-browser-warning': 'true',
-            },
-            body: formData,
-        });
-
-        if (!response.ok) {
-            throw new Error(`Upload failed: ${response.statusText}`);
-        }
-
-        return await response.json();
+        return fetchAPI(`/incidents/${id}/upload`, { method: 'POST', body: formData });
     },
+
+    mine: async () => fetchAPI('/incidents?mine=1'),
 };
 
 // Alerts API
@@ -148,6 +117,13 @@ export const personnelAPI = {
     },
 };
 
+// Assignment lifecycle (accept -> en route -> on scene -> complete, or decline)
+export const assignmentsAPI = {
+    mine: async (personnelId: number) => fetchAPI(`/assignments?personnel_id=${personnelId}&active=1`),
+    action: async (assignmentId: number, action: 'accept' | 'decline' | 'en-route' | 'on-scene' | 'complete', reason?: string) =>
+        fetchAPI(`/assignments/${assignmentId}/${action}`, { method: 'POST', body: JSON.stringify({ reason }) }),
+};
+
 // Communications API
 export const commsAPI = {
     getIncidentMessages: async (incidentId: number, limit = 100) => {
@@ -201,7 +177,11 @@ export const voiceBotAPI = {
             method: 'POST',
             body: JSON.stringify({ text, history }),
         });
-    }
+    },
+
+    // Turns the finished conversation into a real incident report (needs GPS).
+    finalize: async (history: any[], lat: number, lng: number, clientId: string) =>
+        fetchAPI('/voice-bot/finalize', { method: 'POST', body: JSON.stringify({ history, lat, lng, client_id: clientId }) }),
 };
 
 export default {
@@ -212,4 +192,5 @@ export default {
     notifications: notificationsAPI,
     resources: resourcesAPI,
     voiceBot: voiceBotAPI,
+    assignments: assignmentsAPI,
 };

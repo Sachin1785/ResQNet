@@ -1,140 +1,71 @@
-from flask import Blueprint, request, jsonify
-from database import get_db_connection
-import sqlite3
-import requests
+from flask import Blueprint, jsonify, request
 
-resources_bp = Blueprint('resources', __name__)
+from auth.decorators import ANY, OPS, STAFF, require_auth
+from database import db
+from services import realtime
 
-@resources_bp.route('/resources', methods=['GET'])
+resources_bp = Blueprint("resources", __name__)
+FIELDS = ("name", "type", "status", "lat", "lng", "is_public", "assigned_incident_id")
+
+
+@resources_bp.route("/resources", methods=["GET"])
+@require_auth(OPS)
 def get_resources():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    status = request.args.get('status')
-    type_filter = request.args.get('type')
-    is_public = request.args.get('is_public')
-    
-    query = "SELECT * FROM resources"
-    params = []
-    conditions = []
-    
-    if status:
-        conditions.append("status = ?")
-        params.append(status)
-        
-    if type_filter:
-        conditions.append("type = ?")
-        params.append(type_filter)
-        
-    if is_public is not None:
-        conditions.append("is_public = ?")
-        params.append(1 if is_public.lower() == 'true' else 0)
-    
-    if conditions:
-        query += " WHERE " + " AND ".join(conditions)
-        
-    cursor.execute(query, params)
-    resources = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'count': len(resources),
-        'resources': resources
-    })
+    sql, params = "SELECT * FROM resources WHERE 1=1", []
+    for arg in ("status", "type"):
+        if request.args.get(arg):
+            sql += f" AND {arg} = ?"
+            params.append(request.args.get(arg))
+    if request.args.get("is_public") is not None:
+        sql += " AND is_public = ?"
+        params.append(1 if request.args.get("is_public").lower() == "true" else 0)
+    with db() as conn:
+        rows = [dict(r) for r in conn.execute(sql, params)]
+    return jsonify(success=True, count=len(rows), resources=rows)
 
-@resources_bp.route('/resources/public', methods=['GET'])
+
+@resources_bp.route("/resources/public", methods=["GET"])
+@require_auth(ANY)
 def get_public_resources():
-    """Get only resources marked for public access"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Fetch only active/deployed resources that are public
-    cursor.execute('''
-        SELECT * FROM resources 
-        WHERE is_public = 1 
-        AND status != 'maintenance'
-    ''')
-    
-    resources = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    
-    return jsonify({
-        'success': True,
-        'count': len(resources),
-        'resources': resources
-    })
+    with db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, name, type, status, lat, lng, is_public FROM resources WHERE is_public = 1 AND status != 'maintenance'"
+        )]
+    return jsonify(success=True, count=len(rows), resources=rows)
 
-@resources_bp.route('/resources', methods=['POST'])
+
+@resources_bp.route("/resources", methods=["POST"])
+@require_auth(STAFF)
 def create_resource():
-    data = request.json
-    
-    if not data or not data.get('name') or not data.get('type'):
-        return jsonify({'success': False, 'error': 'Missing required fields'}), 400
-        
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    try:
-        cursor.execute('''
-            INSERT INTO resources (name, type, status, lat, lng, is_public)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (
-            data['name'], 
-            data['type'], 
-            data.get('status', 'available'),
-            data.get('lat', 0),
-            data.get('lng', 0),
-            data.get('is_public', False)
-        ))
-        
-        resource_id = cursor.lastrowid
+    data = request.get_json(silent=True) or {}
+    if not data.get("name") or not data.get("type"):
+        return jsonify(success=False, error="Missing required fields"), 400
+    with db() as conn:
+        cur = conn.execute(
+            "INSERT INTO resources (name, type, status, lat, lng, is_public) VALUES (?, ?, ?, ?, ?, ?)",
+            (data["name"], data["type"], data.get("status", "available"), data.get("lat", 0), data.get("lng", 0),
+             1 if data.get("is_public") else 0),
+        )
         conn.commit()
-        
-        return jsonify({
-            'success': True,
-            'id': resource_id,
-            'message': 'Resource created successfully'
-        }), 201
-        
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-    finally:
-        conn.close()
+    realtime.emit("resource_updated", {"resource_id": cur.lastrowid, "action": "created"}, audience="all")
+    return jsonify(success=True, id=cur.lastrowid, message="Resource created successfully"), 201
 
-@resources_bp.route('/resources/<int:id>', methods=['PUT'])
-def update_resource(id):
-    data = request.json
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    try:
-        # Build update query dynamically
-        fields = []
-        params = []
-        
-        allowed_fields = ['name', 'type', 'status', 'lat', 'lng', 'is_public', 'assigned_incident_id']
-        
-        for field in allowed_fields:
-            if field in data:
-                fields.append(f"{field} = ?")
-                params.append(data[field])
-                
-        if not fields:
-            return jsonify({'success': False, 'error': 'No valid fields to update'}), 400
-            
-        params.append(id)
-        
-        cursor.execute(f'''
-            UPDATE resources 
-            SET {', '.join(fields)}, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-        ''', params)
-        
+
+@resources_bp.route("/resources/<int:resource_id>", methods=["PUT"])
+@require_auth(STAFF)
+def update_resource(resource_id):
+    data = request.get_json(silent=True) or {}
+    fields = [f for f in FIELDS if f in data]
+    if not fields:
+        return jsonify(success=False, error="No valid fields to update"), 400
+    with db() as conn:
+        n = conn.execute(
+            f"""UPDATE resources SET {', '.join(f + ' = ?' for f in fields)},
+                updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?""",
+            (*[data[f] for f in fields], resource_id),
+        ).rowcount
         conn.commit()
-        return jsonify({'success': True, 'message': 'Resource updated'})
-        
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-    finally:
-        conn.close()
+    if not n:
+        return jsonify(success=False, error="Resource not found"), 404
+    realtime.emit("resource_updated", {"resource_id": resource_id, "action": "updated"}, audience="all")
+    return jsonify(success=True, message="Resource updated")

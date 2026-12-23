@@ -1,58 +1,53 @@
-from flask import Blueprint, request, jsonify
-from utils.notification_utils import (
-    get_user_notifications,
-    mark_notification_read,
-    broadcast_incident_notification
-)
+from flask import Blueprint, jsonify, request
 
-notifications_bp = Blueprint('notifications', __name__)
+from auth.decorators import ANY, STAFF, current_user, require_auth
+from database import db
+from services import realtime
 
-@notifications_bp.route('/notifications', methods=['GET'])
+notifications_bp = Blueprint("notifications", __name__)
+
+
+@notifications_bp.route("/notifications", methods=["GET"])
+@require_auth(ANY)
 def get_notifications():
-    """Get notifications for user"""
-    user_id = request.args.get('user_id', type=int)
-    limit = request.args.get('limit', type=int, default=50)
-    
-    notifications = get_user_notifications(user_id, limit)
-    
-    # Count unread
-    unread_count = sum(1 for n in notifications if not n['read_status'])
-    
-    return jsonify({
-        'success': True,
-        'notifications': notifications,
-        'count': len(notifications),
-        'unread_count': unread_count
-    })
+    claims = current_user()
+    limit = min(request.args.get("limit", type=int, default=50), 200)
+    with db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            """SELECT * FROM notifications WHERE user_id = ? OR user_id IS NULL
+               ORDER BY created_at DESC, id DESC LIMIT ?""",
+            (claims["user_id"], limit),
+        )]
+    if claims["role"] == "citizen":  # broadcast incident notifications are for operations staff
+        rows = [r for r in rows if r["user_id"] == claims["user_id"] or r["type"] == "public_alert"]
+    unread = sum(1 for n in rows if not n["read_status"])
+    return jsonify(success=True, notifications=rows, count=len(rows), unread_count=unread)
 
-@notifications_bp.route('/notifications/<int:notification_id>/read', methods=['PUT'])
+
+@notifications_bp.route("/notifications/<int:notification_id>/read", methods=["PUT"])
+@require_auth(ANY)
 def mark_read(notification_id):
-    """Mark notification as read"""
-    success = mark_notification_read(notification_id)
-    
-    return jsonify({
-        'success': success,
-        'notification_id': notification_id
-    })
+    with db() as conn:
+        conn.execute("UPDATE notifications SET read_status = 1 WHERE id = ?", (notification_id,))
+        conn.commit()
+    return jsonify(success=True, notification_id=notification_id)
 
-@notifications_bp.route('/notifications/broadcast', methods=['POST'])
+
+@notifications_bp.route("/notifications/broadcast", methods=["POST"])
+@require_auth(STAFF)
 def broadcast_notification():
-    """Broadcast a notification to all users"""
-    data = request.get_json()
-    
-    required_fields = ['title', 'message']
-    for field in required_fields:
-        if field not in data:
-            return jsonify({'success': False, 'error': f'Missing required field: {field}'}), 400
-    
-    notification = broadcast_incident_notification(
-        data.get('incident_id'),
-        data['title'],
-        data['message'],
-        data.get('priority', 'medium')
-    )
-    
-    return jsonify({
-        'success': True,
-        'notification': notification
-    }), 201
+    data = request.get_json(silent=True) or {}
+    if not data.get("title") or not data.get("message"):
+        return jsonify(success=False, error="title and message are required"), 400
+    public = bool(data.get("public"))
+    with db() as conn:
+        cur = conn.execute(
+            "INSERT INTO notifications (incident_id, title, message, type, priority) VALUES (?, ?, ?, ?, ?)",
+            (data.get("incident_id"), data["title"], data["message"],
+             "public_alert" if public else "incident_update", data.get("priority", "medium")),
+        )
+        conn.commit()
+    note = {"id": cur.lastrowid, "title": data["title"], "message": data["message"],
+            "priority": data.get("priority", "medium"), "incident_id": data.get("incident_id")}
+    realtime.emit("notification", note, audience="all" if public else "ops")
+    return jsonify(success=True, notification=note), 201

@@ -1,28 +1,8 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+import { authFetch } from "./auth";
 
-// Fetch wrapper with error handling
+// All requests carry the bearer token; 401s trigger one refresh-and-retry (see lib/auth.ts).
 async function fetchAPI(endpoint: string, options: RequestInit = {}) {
-  const url = `${API_BASE_URL}${endpoint}`;
-
-  try {
-    const response = await fetch(url, {
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        'ngrok-skip-browser-warning': 'true',
-        ...options.headers,
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`API Error: ${response.status} ${response.statusText}`);
-    }
-
-    return await response.json();
-  } catch (error) {
-    console.error('API Error:', error);
-    throw error;
-  }
+  return authFetch(endpoint, options);
 }
 
 // Incidents API
@@ -83,21 +63,15 @@ export const incidentsAPI = {
   uploadFile: async (id: number, file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-
-    const response = await fetch(`${API_BASE_URL}/incidents/${id}/upload`, {
-      method: 'POST',
-      headers: {
-        'ngrok-skip-browser-warning': 'true',
-      },
-      body: formData,
-    });
-
-    if (!response.ok) {
-      throw new Error(`Upload failed: ${response.statusText}`);
-    }
-
-    return await response.json();
+    return fetchAPI(`/incidents/${id}/upload`, { method: 'POST', body: formData });
   },
+
+  getReviewQueue: async () => fetchAPI('/incidents/review-queue'),
+
+  setTrust: async (id: number, decision: 'confirm' | 'reject', reason?: string) =>
+    fetchAPI(`/incidents/${id}/trust`, { method: 'POST', body: JSON.stringify({ decision, reason }) }),
+
+  getVerifications: async (id: number) => fetchAPI(`/incidents/${id}/verifications`),
 
   getAllAttachments: async (limit = 100) => {
     return fetchAPI(`/attachments?limit=${limit}`);
@@ -220,6 +194,10 @@ export const analyticsAPI = {
   getResponseTime: async (incidentId: number) => {
     return fetchAPI(`/analytics/response-time/${incidentId}`);
   },
+
+  getUnitTimings: async (incidentId: number) => fetchAPI(`/analytics/incidents/${incidentId}/timings`),
+
+  getHeatmap: async (days = 30) => fetchAPI(`/analytics/heatmap?days=${days}`),
 };
 
 // Alerts API
@@ -254,6 +232,8 @@ export const alertsAPI = {
       body: JSON.stringify(data),
     });
   },
+
+  deleteGeofenceZone: async (id: number) => fetchAPI(`/alerts/geofence/${id}`, { method: 'DELETE' }),
 };
 
 // Notifications API
@@ -309,6 +289,25 @@ export const resourcesAPI = {
   },
 };
 
+// Assignments API (dispatch lifecycle)
+export const assignmentsAPI = {
+  list: async (filters: { incident_id?: number; personnel_id?: number; active?: boolean } = {}) => {
+    const params = new URLSearchParams();
+    if (filters.incident_id) params.append('incident_id', String(filters.incident_id));
+    if (filters.personnel_id) params.append('personnel_id', String(filters.personnel_id));
+    if (filters.active) params.append('active', '1');
+    return fetchAPI(`/assignments?${params.toString()}`);
+  },
+  cancel: async (id: number, reason?: string) =>
+    fetchAPI(`/assignments/${id}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
+};
+
+// AI status / shadow-mode audit
+export const aiAPI = {
+  health: async () => fetchAPI('/ai/health'),
+  audit: async () => fetchAPI('/ai/audit'),
+};
+
 // IoT API
 export const iotAPI = {
   getConfigs: async () => {
@@ -343,4 +342,6 @@ export default {
   alerts: alertsAPI,
   notifications: notificationsAPI,
   iot: iotAPI,
+  assignments: assignmentsAPI,
+  ai: aiAPI,
 };

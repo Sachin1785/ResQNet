@@ -1,407 +1,146 @@
+"""ResQNet API server.
+
+Run:   uv run python app.py            (gevent, Socket.IO on :5000)
+Prod:  gunicorn -k geventwebsocket.gunicorn.workers.GeventWebSocketWorker -w 1 app:app
+"""
 import os
-from dotenv import load_dotenv
 
-# Load environment variables early
-load_dotenv()
+if __name__ == "__main__" and os.getenv("RESQNET_NO_GEVENT") != "1":
+    from gevent import monkey  # must run before anything imports socket/threading
 
-from flask import Flask, jsonify, send_from_directory, request
-from flask_cors import CORS
-from flask_socketio import SocketIO, emit, join_room, leave_room
-from config import Config
-from database import init_db, seed_sample_data, get_db_connection
+    monkey.patch_all()
 
-# Initialize Flask app
-app = Flask(__name__)
-app.config.from_object(Config)
-Config.init_app(app)
+import hmac  # noqa: E402
+import logging  # noqa: E402
 
-# Enable CORS
-CORS(app, origins=Config.CORS_ORIGINS, supports_credentials=True)
+from flask import Flask, abort, jsonify, request, send_from_directory  # noqa: E402
+from flask_cors import CORS  # noqa: E402
+from flask_socketio import SocketIO  # noqa: E402
+from werkzeug.middleware.proxy_fix import ProxyFix  # noqa: E402
 
-# Initialize SocketIO for WebSocket support
-socketio = SocketIO(app, cors_allowed_origins=Config.CORS_ORIGINS)
-
-# Import and register blueprints
-from routes.incidents import incidents_bp
-from routes.personnel import personnel_bp
-from routes.alerts import alerts_bp
-from routes.communications import comms_bp
-from routes.analytics import analytics_bp
-from routes.notifications import notifications_bp
-from routes.auth import auth_bp
-from routes.resources import resources_bp
-from routes.sos_mesh import sos_mesh_bp
-from routes.sms import sms_bp
-from routes.iot import iot_bp
-from routes.voice_bot import voice_bot_bp
-
-app.register_blueprint(auth_bp, url_prefix='/api')
-app.register_blueprint(incidents_bp, url_prefix='/api')
-app.register_blueprint(personnel_bp, url_prefix='/api')
-app.register_blueprint(alerts_bp, url_prefix='/api')
-app.register_blueprint(comms_bp, url_prefix='/api')
-app.register_blueprint(analytics_bp, url_prefix='/api')
-app.register_blueprint(notifications_bp, url_prefix='/api')
-app.register_blueprint(resources_bp, url_prefix='/api')
-app.register_blueprint(sos_mesh_bp, url_prefix='/api')
-app.register_blueprint(sms_bp, url_prefix='/api')
-app.register_blueprint(iot_bp, url_prefix='/api')
-app.register_blueprint(voice_bot_bp, url_prefix='/api')
+from auth.decorators import public  # noqa: E402
+from config import Config  # noqa: E402
+from database import db, init_db, seed_sample_data  # noqa: E402
+from extensions import limiter  # noqa: E402
+from logging_setup import configure_logging  # noqa: E402,F401
+from services import realtime  # noqa: E402
 
 
-# Root endpoint
-@app.route('/')
-def index():
-    return jsonify({
-        'message': 'Crisis Management Backend API',
-        'version': '1.0.0',
-        'status': 'running',
-        'endpoints': {
-            'incidents': '/api/incidents',
-            'personnel': '/api/personnel',
-            'alerts': '/api/alerts',
-            'communications': '/api/comms',
-            'analytics': '/api/analytics',
-            'notifications': '/api/notifications',
-            'sosmesh': '/api/sosmesh',
-            'sms_webhook': '/api/sms/webhook',
-            'websocket': 'ws://localhost:5000'
-        }
-    })
+def _async_mode():
+    try:
+        from gevent import monkey
 
-# Health check endpoint
-@app.route('/health')
-def health():
-    return jsonify({'status': 'healthy', 'database': 'connected'})
-
-# Serve uploaded files
-@app.route('/uploads/<path:filename>')
-def serve_upload(filename):
-    return send_from_directory(Config.UPLOAD_FOLDER, filename)
-
-# ==================== WebSocket Events ====================
-
-# Track connected clients
-connected_clients = {}
-
-@socketio.on('connect')
-def handle_connect(auth=None):
-    """Handle client connection"""
-    from flask import request as flask_request
-    sid = flask_request.sid if hasattr(flask_request, 'sid') else 'unknown'
-    print(f'Client connected: {sid}')
-    emit('connection_established', {
-        'message': 'Connected to Crisis Management Server',
-        'sid': sid
-    })
-
-@socketio.on('disconnect')
-def handle_disconnect():
-    """Handle client disconnection"""
-    from flask import request as flask_request
-    sid = flask_request.sid if hasattr(flask_request, 'sid') else 'unknown'
-    if sid in connected_clients:
-        del connected_clients[sid]
-    print(f'Client disconnected: {sid}')
-
-@socketio.on('join_incident')
-def handle_join_incident(data):
-    """Join incident-specific room for updates"""
-    incident_id = data.get('incident_id')
-    if incident_id:
-        room = f'incident_{incident_id}'
-        join_room(room)
-        emit('joined_incident', {
-            'incident_id': incident_id,
-            'message': f'Joined incident {incident_id} updates'
-        })
-        print(f'Client {request.sid} joined incident {incident_id}')
-
-@socketio.on('leave_incident')
-def handle_leave_incident(data):
-    """Leave incident-specific room"""
-    incident_id = data.get('incident_id')
-    if incident_id:
-        room = f'incident_{incident_id}'
-        leave_room(room)
-        emit('left_incident', {
-            'incident_id': incident_id,
-            'message': f'Left incident {incident_id} updates'
-        })
-
-@socketio.on('location_update')
-def handle_location_update(data):
-    """Handle real-time location updates from personnel"""
-    personnel_id = data.get('personnel_id')
-    lat = data.get('lat')
-    lng = data.get('lng')
-    
-    if personnel_id and lat and lng:
-        # Update database
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            UPDATE personnel
-            SET lat = ?, lng = ?, updated_at = datetime('now')
-            WHERE id = ?
-        ''', (lat, lng, personnel_id))
-        
-        # Get personnel info
-        cursor.execute('SELECT * FROM personnel WHERE id = ?', (personnel_id,))
-        person = dict(cursor.fetchone())
-        
-        conn.commit()
-        conn.close()
-        
-        # Broadcast to all clients
-        socketio.emit('personnel_location_updated', {
-            'personnel_id': personnel_id,
-            'name': person['name'],
-            'location': {'lat': lat, 'lng': lng},
-            'status': person['status']
-        })
-        
-        # If assigned to incident, broadcast to incident room
-        if person['assigned_incident_id']:
-            socketio.emit('personnel_location_updated', {
-                'personnel_id': personnel_id,
-                'name': person['name'],
-                'location': {'lat': lat, 'lng': lng},
-                'status': person['status']
-            }, room=f'incident_{person["assigned_incident_id"]}')
-
-@socketio.on('incident_update')
-def handle_incident_update(data):
-    """Handle real-time incident updates"""
-    incident_id = data.get('incident_id')
-    update_type = data.get('type')
-    update_data = data.get('data', {})
-    
-    if incident_id:
-        # Broadcast to incident room
-        socketio.emit('incident_updated', {
-            'incident_id': incident_id,
-            'type': update_type,
-            'data': update_data,
-            'timestamp': data.get('timestamp')
-        }, room=f'incident_{incident_id}')
-        
-        # Also broadcast to all clients for dashboard
-        socketio.emit('incident_updated', {
-            'incident_id': incident_id,
-            'type': update_type,
-            'data': update_data,
-            'timestamp': data.get('timestamp')
-        })
-
-@socketio.on('new_message')
-def handle_new_message(data):
-    """Handle new communication message"""
-    incident_id = data.get('incident_id')
-    message = data.get('message')
-    sender_name = data.get('sender_name', 'Anonymous')
-    
-    if incident_id and message:
-        # Save to database
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            INSERT INTO communications (incident_id, sender_name, message, type)
-            VALUES (?, ?, ?, ?)
-        ''', (incident_id, sender_name, message, 'text'))
-        
-        comm_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
-        
-        # Broadcast to incident room
-        socketio.emit('message_received', {
-            'comm_id': comm_id,
-            'incident_id': incident_id,
-            'sender_name': sender_name,
-            'message': message,
-            'timestamp': data.get('timestamp')
-        }, room=f'incident_{incident_id}')
-
-@socketio.on('status_update')
-def handle_status_update(data):
-    """Handle personnel status updates"""
-    personnel_id = data.get('personnel_id')
-    status = data.get('status')
-    
-    if personnel_id and status:
-        # Update database
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            UPDATE personnel
-            SET status = ?, updated_at = datetime('now')
-            WHERE id = ?
-        ''', (status, personnel_id))
-        
-        cursor.execute('SELECT * FROM personnel WHERE id = ?', (personnel_id,))
-        person = dict(cursor.fetchone())
-        
-        conn.commit()
-        conn.close()
-        
-        # Broadcast to all clients
-        socketio.emit('personnel_status_updated', {
-            'personnel_id': personnel_id,
-            'name': person['name'],
-            'status': status,
-            'assigned_incident_id': person['assigned_incident_id']
-        })
-
-@socketio.on('geofence_breach')
-def handle_geofence_breach(data):
-    """Handle geofence breach alert"""
-    zone_id = data.get('zone_id')
-    personnel_id = data.get('personnel_id')
-    location = data.get('location')
-    
-    # Broadcast critical alert
-    socketio.emit('geofence_alert', {
-        'zone_id': zone_id,
-        'personnel_id': personnel_id,
-        'location': location,
-        'alert_type': 'breach',
-        'priority': 'critical'
-    })
-
-@socketio.on('broadcast_message')
-def handle_broadcast_message(data):
-    """Handle broadcast message to all responders"""
-    from datetime import datetime
-    
-    message = data.get('message')
-    sender_name = data.get('sender_name', 'Anonymous')
-    sender_id = data.get('sender_id')
-    
-    if message:
-        # Save to database with incident_id = NULL for broadcast messages
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            INSERT INTO communications (incident_id, sender_name, message, type)
-            VALUES (?, ?, ?, ?)
-        ''', (None, sender_name, message, 'broadcast'))
-        
-        comm_id = cursor.lastrowid
-        
-        # Get the created timestamp from database
-        cursor.execute('SELECT created_at FROM communications WHERE id = ?', (comm_id,))
-        created_at = cursor.fetchone()[0]
-        
-        conn.commit()
-        conn.close()
-        
-        # Broadcast to ALL connected clients
-        socketio.emit('broadcast_received', {
-            'comm_id': comm_id,
-            'sender_name': sender_name,
-            'sender_id': sender_id,
-            'message': message,
-            'timestamp': created_at,
-            'type': 'broadcast'
-        })
+        if monkey.is_module_patched("socket"):
+            return "gevent"
+    except ImportError:
+        pass
+    return "threading"
 
 
-# Helper function to broadcast from routes
-def broadcast_event(event_name, data, room=None):
-    """Broadcast event to all clients or specific room"""
-    if room:
-        socketio.emit(event_name, data, room=room)
-    else:
-        socketio.emit(event_name, data)
+def create_app():
+    app = Flask(__name__)
+    app.config.from_object(Config)
+    app.config["RATELIMIT_ENABLED"] = Config.RATELIMIT_ENABLED
+    Config.init_app(app)
+    if Config.TRUST_PROXY:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    CORS(app, origins=Config.CORS_ORIGINS, supports_credentials=True)
+    limiter.init_app(app)
 
-# Make broadcast function available to routes
-app.broadcast_event = broadcast_event
+    from routes.ai import ai_bp
+    from routes.alerts import alerts_bp
+    from routes.analytics import analytics_bp
+    from routes.auth import auth_bp
+    from routes.communications import comms_bp
+    from routes.incidents import incidents_bp
+    from routes.iot import iot_bp
+    from routes.notifications import notifications_bp
+    from routes.personnel import personnel_bp
+    from routes.resources import resources_bp
+    from routes.sms import sms_bp
+    from routes.sos_mesh import sos_mesh_bp
+    from routes.voice_bot import voice_bot_bp
 
-# ==================== Initialize Database ====================
+    for bp in (auth_bp, incidents_bp, personnel_bp, alerts_bp, comms_bp, analytics_bp, notifications_bp,
+               resources_bp, sos_mesh_bp, sms_bp, iot_bp, voice_bot_bp, ai_bp):
+        app.register_blueprint(bp, url_prefix="/api")
 
-def ensure_personnel_records():
-    """Ensure every responder user has a linked personnel record"""
-    from database import get_db_connection
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    import services.verification  # noqa: F401  registers the verify_attachment job handler
 
-    # Find all responder users with no personnel record
-    cursor.execute('''
-        SELECT u.id, u.name, u.role FROM users u
-        LEFT JOIN personnel p ON p.user_id = u.id
-        WHERE u.role = 'responder' AND p.id IS NULL
-    ''')
-    missing = cursor.fetchall()
+    @app.route("/")
+    @public("service banner")
+    def index():
+        return jsonify(message="ResQNet API", version="2.0.0", health="/health", api="/api")
 
-    for user in missing:
-        # Infer role from name (simple heuristic)
-        name_lower = user['name'].lower()
-        if 'fire' in name_lower:
-            role = 'Firefighter'
-        elif 'paramedic' in name_lower or 'emt' in name_lower:
-            role = 'Paramedic'
-        elif 'officer' in name_lower or 'police' in name_lower:
-            role = 'Police Officer'
-        elif 'hazmat' in name_lower:
-            role = 'Hazmat Specialist'
-        else:
-            role = 'First Responder'
+    @app.route("/health")
+    @public("liveness/readiness probe")
+    def health():
+        try:
+            with db() as conn:
+                conn.execute("SELECT 1 FROM incidents LIMIT 1").fetchall()
+                version = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+            return jsonify(status="healthy", database="connected", schema_version=version)
+        except Exception as exc:
+            logging.getLogger(__name__).error("health check failed: %s", exc)
+            return jsonify(status="unhealthy", database="error"), 503
 
-        cursor.execute('''
-            INSERT INTO personnel (user_id, name, role, status)
-            VALUES (?, ?, ?, 'available')
-        ''', (user['id'], user['name'], role))
-        print(f"  Created personnel record for: {user['name']} ({role})")
+    @app.route("/uploads/<path:filename>")
+    @public("signed URL; the sig query parameter is checked")
+    def serve_upload(filename):
+        from services.serialize import check_upload_signature
 
-    if missing:
-        conn.commit()
-        print(f"✅ Created {len(missing)} missing personnel record(s)")
-    else:
-        print("✅ All responders have personnel records")
+        if not check_upload_signature(filename, request.args.get("sig", "")):
+            abort(403)
+        return send_from_directory(Config.UPLOAD_FOLDER, filename)
 
-    conn.close()
+    @app.route("/internal/emit", methods=["POST"])
+    @public("worker -> API event bridge; shared secret")
+    def internal_emit():
+        secret = Config.INTERNAL_EMIT_SECRET
+        given = request.headers.get("X-Internal-Secret", "")
+        if not secret or not hmac.compare_digest(secret, given):
+            abort(403)
+        body = request.get_json(silent=True) or {}
+        if not body.get("event"):
+            abort(400)
+        realtime.emit(body["event"], body.get("data", {}), room=body.get("to") or realtime.AUDIENCES["ops"])
+        return jsonify(success=True)
+
+    return app
+
+
+app = create_app()
+socketio = SocketIO(
+    app,
+    cors_allowed_origins=Config.CORS_ORIGINS,
+    async_mode=_async_mode(),
+    message_queue=Config.REDIS_URL,
+)
+realtime.init(socketio)
+
+import sockets  # noqa: E402
+
+sockets.register(socketio)
+app.broadcast_event = lambda name, data, room=None: realtime.emit(name, data, room=room)
+
 
 def initialize_app():
-    """Initialize application on startup"""
-    print("🚀 Initializing Crisis Management Backend...")
-    
-    # Check if main database exists
-    db_exists = os.path.exists(Config.DATABASE_PATH)
-    
-    if not db_exists:
-        print("📦 Creating main database...")
-        init_db()
-        seed_sample_data()
-    else:
-        print("✅ Database already exists")
-
-    # Ensure every responder user has a personnel record
-    ensure_personnel_records()
-
-    # Always ensure the IoT sensor database is initialized (separate file)
     from iot_database import init_iot_db
+    from services import jobs
+
+    init_db()
+    seed_sample_data()
     init_iot_db()
-    
-    print(f"📁 Upload folder: {Config.UPLOAD_FOLDER}")
-    print(f"🌐 CORS enabled for: {Config.CORS_ORIGINS}")
-    print("✅ Backend initialized successfully!")
+    jobs.recover_stale()
+    if Config.JOB_WORKER_ENABLED:
+        socketio.start_background_task(jobs.worker_loop, socketio.sleep)
+    logging.getLogger(__name__).info(
+        "backend initialised", extra={"cors": Config.CORS_ORIGINS, "async_mode": socketio.async_mode}
+    )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
+    configure_logging()
     initialize_app()
-    
-    print("\n" + "="*50)
-    print("🚀 Starting Crisis Management Backend Server")
-    print("="*50)
-    print(f"📡 HTTP Server: http://localhost:5000")
-    print(f"🔌 WebSocket Server: ws://localhost:5000")
-    print(f"📊 API Endpoints: http://localhost:5000/api")
-    print("="*50 + "\n")
-    
-    # Run with SocketIO
-    socketio.run(app, host='0.0.0.0', port=5000, debug=True, allow_unsafe_werkzeug=True)
+    socketio.run(app, host=os.getenv("HOST", "0.0.0.0"), port=int(os.getenv("PORT", "5000")),
+                 debug=Config.FLASK_DEBUG, allow_unsafe_werkzeug=Config.ENV != "production")

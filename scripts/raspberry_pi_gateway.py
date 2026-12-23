@@ -10,7 +10,12 @@ SERIAL_PORT = "/dev/ttyACM0"
 BAUD_RATE = 115200
 
 # Your ngrok URL from the dashboard
-SERVER_URL = "https://mostly-unbiased-ladybird.ngrok-free.app/api/iot/stream"
+import os
+
+# Set RESQNET_API_URL (e.g. https://<host>/api) and IOT_DEVICE_KEY (shared gateway key, or the node
+# key returned when an admin registered the node). Nodes must be registered before they stream.
+SERVER_URL = os.getenv("RESQNET_API_URL", "http://localhost:5000/api").rstrip("/") + "/iot/stream"
+DEVICE_HEADERS = {"X-Device-Key": os.getenv("IOT_DEVICE_KEY", "")}
 
 print(f"🚀 Hackfusion IoT Gateway Hub Starting...")
 print(f"🔗 Target Server: {SERVER_URL}")
@@ -48,7 +53,7 @@ while True:
 
         # 3. Forward to Hackfusion Backend
         try:
-            response = requests.post(SERVER_URL, json=data, timeout=8)
+            response = requests.post(SERVER_URL, json=data, headers=DEVICE_HEADERS, timeout=8)
             
             if response.status_code == 200:
                 res_body = response.json()

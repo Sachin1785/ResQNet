@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useCallback, useMemo } from "react"
 import dynamic from "next/dynamic"
-import { AlertTriangle, BarChart3, MessageSquare, Users, Package, RefreshCw, Cpu, Image as ImageIcon, Radio, Zap } from "lucide-react"
+import { AlertTriangle, BarChart3, MessageSquare, Users, Package, RefreshCw, Cpu, Image as ImageIcon, Radio, Zap, ShieldAlert, MapPinned, Brain, LogOut } from "lucide-react"
 import IncidentDetailView from "@/components/incident-detail-view"
 import RightSidebar from "@/components/right-sidebar"
 import CommunicationsPanel from "@/components/communications-panel"
@@ -9,7 +9,14 @@ import { PersonnelManagement } from "@/components/personnel-management"
 import { ResourceManagement } from "@/components/resource-management"
 import { IoTManagement } from "@/components/iot-management"
 import EvidenceGallery from "@/components/evidence-gallery"
-import { incidentsAPI, personnelAPI, resourcesAPI } from "@/lib/api"
+import { incidentsAPI, personnelAPI, resourcesAPI, alertsAPI, analyticsAPI } from "@/lib/api"
+import { AuthGate } from "@/components/auth-gate"
+import ReviewQueue from "@/components/review-queue"
+import AIAuditPanel from "@/components/ai-audit-panel"
+import ZonesPanel, { type Zone } from "@/components/zones-panel"
+import { getSession, logout } from "@/lib/auth"
+import { formatLocalTime } from "@/lib/time"
+import { useRouter } from "next/navigation"
 import { useWebSocket } from "@/hooks/use-websocket"
 import { useSimulationStream } from "@/hooks/useSimulationStream"
 import { useAnimationTimer } from "@/hooks/useAnimationTimer"
@@ -32,7 +39,66 @@ const MapComponent = dynamic(() => import("@/components/map-component"), {
 
 const DeckGLMap = dynamic(() => import("@/components/simulation/DeckGLMap"), { ssr: false })
 
-export default function CrisisCommandDashboard() {
+export default function CrisisCommandDashboardPage() {
+  return (
+    <AuthGate>
+      <CrisisCommandDashboard />
+    </AuthGate>
+  )
+}
+
+type SidebarView = 'stats' | 'comms' | 'team' | 'resources' | 'iot' | 'evidence' | 'review' | 'zones' | 'ai'
+
+const EXTRA_TABS = [
+  ['review', ShieldAlert, 'Review'],
+  ['zones', MapPinned, 'Zones'],
+  ['evidence', ImageIcon, 'Evidence'],
+  ['ai', Brain, 'AI'],
+] as const
+
+function CrisisCommandDashboard() {
+  const router = useRouter()
+  const currentUser = getSession()?.user
+  const [zones, setZones] = useState<Zone[]>([])
+  const [isZoneDrawActive, setIsZoneDrawActive] = useState(false)
+  const [showHeatmap, setShowHeatmap] = useState(false)
+  const [heatmapPoints, setHeatmapPoints] = useState<Array<[number, number, number]>>([])
+  const [reviewRefreshKey, setReviewRefreshKey] = useState(0)
+  const [reviewCount, setReviewCount] = useState(0)
+
+  const loadZones = useCallback(async () => {
+    try {
+      const res = await alertsAPI.getGeofenceZones(true)
+      setZones(res.zones || [])
+    } catch (e) {
+      console.error("Failed to load zones", e)
+    }
+  }, [])
+
+  const loadReviewCount = useCallback(async () => {
+    try {
+      const res = await incidentsAPI.getReviewQueue()
+      setReviewCount(res.count || 0)
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  useEffect(() => {
+    loadZones()
+    loadReviewCount()
+  }, [loadZones, loadReviewCount])
+
+  useEffect(() => {
+    if (!showHeatmap) return
+    analyticsAPI.getHeatmap(30).then((r: any) => setHeatmapPoints(r.points || [])).catch(() => setHeatmapPoints([]))
+  }, [showHeatmap])
+
+  const handleLogout = async () => {
+    await logout()
+    router.replace("/login")
+  }
+
   const [isSimulationMode, setIsSimulationMode] = useState(false)
   const [selectedIncident, setSelectedIncident] = useState<any | null>(null)
   const [selectedPersonnel, setSelectedPersonnel] = useState<any | null>(null)
@@ -41,7 +107,7 @@ export default function CrisisCommandDashboard() {
   const [personnel, setPersonnel] = useState<any[]>([])
   const [expandedIncident, setExpandedIncident] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
-  const [rightSidebarView, setRightSidebarView] = useState<'stats' | 'comms' | 'team' | 'resources' | 'iot' | 'evidence'>('comms')
+  const [rightSidebarView, setRightSidebarView] = useState<SidebarView>('comms')
 
   // Resource Location Picker State
   const [isLocationPickerActive, setIsLocationPickerActive] = useState(false)
@@ -53,7 +119,31 @@ export default function CrisisCommandDashboard() {
     setRightSidebarView('resources') // Ensure resource tab is open
   }
 
+  const handleCreateZoneAt = async (lat: number, lng: number) => {
+    setIsZoneDrawActive(false)
+    const name = prompt('Zone name (e.g. "Gas leak - Kurla West")')
+    if (!name) return
+    const radius = Number(prompt("Radius in metres (10-50000)", "300"))
+    const zoneType = (prompt("Zone type: danger | evacuation | restricted | safe | staging", "danger") || "danger").trim()
+    try {
+      await alertsAPI.createGeofenceZone({ name, lat, lng, radius, zone_type: zoneType, incident_id: selectedIncident?.id })
+      loadZones()
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Failed to create zone")
+    }
+  }
+
+  const handleDeleteZone = async (id: number) => {
+    if (!confirm("Deactivate this zone?")) return
+    await alertsAPI.deleteGeofenceZone(id)
+    loadZones()
+  }
+
   const handleMapClick = (lat: number, lng: number) => {
+    if (isZoneDrawActive) {
+      handleCreateZoneAt(lat, lng)
+      return
+    }
     if (isLocationPickerActive) {
       setPickedLocation({ lat, lng })
       setIsLocationPickerActive(false)
@@ -149,18 +239,14 @@ export default function CrisisCommandDashboard() {
         fullIncidents = incidentsResponse.incidents.map((inc: any) => ({
           ...inc,
           location: { lat: inc.lat, lng: inc.lng },
-          time: new Date(inc.created_at).toLocaleTimeString('en-US', {
-            hour: '2-digit',
-            minute: '2-digit',
-            timeZone: 'Asia/Kolkata'
-          }),
+          time: formatLocalTime(inc.created_at),
           responders: [],
           resources: []
         }))
         setAllIncidents(fullIncidents)
 
         // Filter out resolved incidents for the main list and map
-        const activeIncidents = fullIncidents.filter((inc: any) => inc.status !== 'resolved')
+        const activeIncidents = fullIncidents.filter((inc: any) => inc.status === 'active' || inc.status === 'pending_review')
 
         currentIncidents = activeIncidents.map((inc: any) => ({
           ...inc,
@@ -321,20 +407,39 @@ export default function CrisisCommandDashboard() {
       fetchData(true) // Silent refresh
     }
 
-    on('incident_updated', handleIncidentUpdate)
+    const handleTrustRelevant = () => {
+      fetchData(true)
+      loadReviewCount()
+      setReviewRefreshKey((k) => k + 1)
+    }
+    const handleGeofenceAlert = (data: any) => {
+      console.warn("Geofence breach:", data)
+    }
+
+    on('incident_created', handleTrustRelevant)
+    on('incident_merged', handleTrustRelevant)
+    on('review_required', handleTrustRelevant)
+    on('geofence_updated', loadZones)
+    on('geofence_alert', handleGeofenceAlert)
+    on('incident_updated', handleTrustRelevant)
     on('incident_resolved', handleIncidentUpdate)
     on('personnel_location_updated', handlePersonnelLocationUpdate)
     on('personnel_status_updated', handlePersonnelStatusUpdate)
     on('personnel_assigned', handlePersonnelAssigned)
 
     return () => {
-      off('incident_updated', handleIncidentUpdate)
+      off('incident_created', handleTrustRelevant)
+      off('incident_merged', handleTrustRelevant)
+      off('review_required', handleTrustRelevant)
+      off('geofence_updated', loadZones)
+      off('geofence_alert', handleGeofenceAlert)
+      off('incident_updated', handleTrustRelevant)
       off('incident_resolved', handleIncidentUpdate)
       off('personnel_location_updated', handlePersonnelLocationUpdate)
       off('personnel_status_updated', handlePersonnelStatusUpdate)
       off('personnel_assigned', handlePersonnelAssigned)
     }
-  }, [isConnected, on, off, fetchData])
+  }, [isConnected, on, off, fetchData, loadReviewCount, loadZones])
 
   // Join incident room when selected
   useEffect(() => {
@@ -402,8 +507,14 @@ export default function CrisisCommandDashboard() {
             >
               <RefreshCw className="w-4 h-4 text-muted-foreground" />
             </button>
+            <button onClick={handleLogout} className="p-2 hover:bg-muted rounded-full transition-colors" title="Sign out">
+              <LogOut className="w-4 h-4 text-muted-foreground" />
+            </button>
           </div>
-          <div className="text-sm text-muted-foreground">{displayIncidents.length} Active Incidents</div>
+          <div className="text-sm text-muted-foreground flex justify-between">
+            <span>{displayIncidents.length} Active Incidents</span>
+            <span className="text-xs">{currentUser?.name} ({currentUser?.role}){isConnected ? "" : " - offline"}</span>
+          </div>
         </div>
 
         {/* Incident List */}
@@ -447,6 +558,19 @@ export default function CrisisCommandDashboard() {
                         {incident.severity.toUpperCase()}
                       </span>
                     </div>
+                    {!isSimulationMode && incident.trust_state && (
+                      <div className="flex flex-wrap gap-1 mb-1">
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${incident.trust_state === "suspected_fraud" ? "bg-red-500/20 text-red-500" : incident.trust_state === "trusted" || incident.trust_state === "dispatcher_confirmed" ? "bg-emerald-500/15 text-emerald-500" : "bg-amber-500/15 text-amber-500"}`}>
+                          {String(incident.trust_state).replace("_", " ")}
+                        </span>
+                        {incident.status === "pending_review" && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold bg-blue-500/15 text-blue-500">awaiting review</span>
+                        )}
+                        {incident.ai_severity_suggestion && incident.ai_severity_suggestion !== incident.severity && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">AI suggests {incident.ai_severity_suggestion}</span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="space-y-1">
                       <div className="text-xs text-muted-foreground">{incident.time}</div>
@@ -536,6 +660,10 @@ export default function CrisisCommandDashboard() {
                   resources={displayResources}
                   isLocationPickerActive={isLocationPickerActive}
                   onMapClick={handleMapClick}
+                  geofences={zones}
+                  heatmapPoints={heatmapPoints}
+                  showHeatmap={showHeatmap}
+                  isZoneDrawActive={isZoneDrawActive}
                 />
               )
             )}
@@ -563,7 +691,7 @@ export default function CrisisCommandDashboard() {
       </div>
 
       {/* Right Sidebar - Tabbed (Stats / Communications / Team / Resources / IoT) */}
-      <div className="w-96 bg-card border-l border-border flex flex-col overflow-hidden">
+      <div className="w-[30rem] bg-card border-l border-border flex flex-col overflow-hidden">
         {/* Tab Headers */}
         <div className="flex border-b border-border">
           <button
@@ -626,6 +754,23 @@ export default function CrisisCommandDashboard() {
               <span className="text-[10px]">IoT</span>
             </div>
           </button>
+          {EXTRA_TABS.map(([view, Icon, label]) => (
+            <button
+              key={view}
+              onClick={() => setRightSidebarView(view)}
+              className={`flex-1 px-2 py-3 font-medium transition-colors ${rightSidebarView === view
+                ? "bg-primary/10 text-primary border-b-2 border-primary"
+                : "text-muted-foreground hover:bg-muted/50"
+                }`}
+            >
+              <div className="flex flex-col items-center justify-center gap-1">
+                <Icon className={`w-4 h-4 ${view === "review" && reviewCount ? "text-amber-500" : ""}`} />
+                <span className="text-[10px] whitespace-nowrap">
+                  {label}{view === "review" && reviewCount ? ` (${reviewCount})` : ""}
+                </span>
+              </div>
+            </button>
+          ))}
         </div>
 
         {/* Tab Content */}
@@ -657,7 +802,7 @@ export default function CrisisCommandDashboard() {
                 )}
               </div>
             ) : (
-              <CommunicationsPanel />
+              <CommunicationsPanel incident={selectedIncident} />
             )
           ) : rightSidebarView === 'stats' ? (
             isSimulationMode ? (
@@ -683,6 +828,19 @@ export default function CrisisCommandDashboard() {
             />
           ) : rightSidebarView === 'iot' ? (
             <IoTManagement />
+          ) : rightSidebarView === 'review' ? (
+            <ReviewQueue refreshKey={reviewRefreshKey} onChanged={() => { fetchData(true); loadReviewCount() }} />
+          ) : rightSidebarView === 'zones' ? (
+            <ZonesPanel
+              zones={zones}
+              drawing={isZoneDrawActive}
+              onStartDraw={() => setIsZoneDrawActive((v) => !v)}
+              onDelete={handleDeleteZone}
+              showHeatmap={showHeatmap}
+              onToggleHeatmap={() => setShowHeatmap((v) => !v)}
+            />
+          ) : rightSidebarView === 'ai' ? (
+            <AIAuditPanel />
           ) : (
             <EvidenceGallery />
           )}

@@ -1,0 +1,18 @@
+ResQNet includes or depends on third-party software, models and data. Their licences apply to them.
+
+Models
+- SigLIP (google/siglip-base-patch16-224): Apache-2.0. Verify on the model card when downloading.
+- MobileNetV3-Small ImageNet weights (torchvision): BSD-3-Clause (torchvision).
+
+Data
+- DisasterVQA: licence NOT yet confirmed (plan Q-4). Treat as non-commercial until confirmed.
+- OpenStreetMap map data and tiles: ODbL 1.0, "(c) OpenStreetMap contributors" (shown on every map).
+- Nominatim geocoding: OSM Foundation usage policy (max 1 request/second; self-host for production).
+- OSRM demo server: development only; self-host for production.
+
+Services (used at runtime when configured)
+- Google Gemini API, ElevenLabs API, Twilio: governed by each provider's terms.
+
+Software
+- Python and JavaScript dependencies are listed in backend/uv.lock, resqnet-module2/uv.lock,
+  ml/uv.lock and each app's package-lock.json, under their respective licences.

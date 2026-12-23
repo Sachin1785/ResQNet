@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from "react"
 import { Flame, Heart, Shield, AlertTriangle, Car, Zap, MapPin, Camera, Send, CheckCircle, Loader2 } from "lucide-react"
-import { incidentsAPI } from "@/lib/api"
+import { submitReport } from "@/lib/outbox"
 import LocationPicker from "./location-picker"
 
 interface ReportIncidentProps {
@@ -13,7 +13,8 @@ interface ReportIncidentProps {
 export default function ReportIncident({ preSelectedType, onSubmit }: ReportIncidentProps) {
     const [selectedType, setSelectedType] = useState<string | null>(preSelectedType || null)
     const [description, setDescription] = useState("")
-    const [severity, setSeverity] = useState<"low" | "medium" | "high">("medium")
+    const [severity, setSeverity] = useState<"low" | "medium" | "high" | "critical">("medium")
+    const [queuedOffline, setQueuedOffline] = useState(false)
     const [isAnonymous, setIsAnonymous] = useState(false)
     const [selectedPhoto, setSelectedPhoto] = useState<File | null>(null)
     const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null)
@@ -43,9 +44,10 @@ export default function ReportIncident({ preSelectedType, onSubmit }: ReportInci
             },
             (error) => {
                 console.error("Error getting location:", error)
+                // No silent default city: ask the reporter to place the pin themselves.
                 if (!location) {
-                    setLocation({ lat: 28.7041, lng: 77.1025 })
-                    setLocationName("Delhi, India (Default)")
+                    setLocationName("Location unavailable - tap 'Pick on map'")
+                    setShowMap(true)
                 }
                 setIsCapturingLocation(false)
             }
@@ -58,9 +60,9 @@ export default function ReportIncident({ preSelectedType, onSubmit }: ReportInci
     const incidentTypes = [
         { id: "fire", icon: Flame, label: "Fire", color: "bg-red-500" },
         { id: "medical", icon: Heart, label: "Medical", color: "bg-pink-500" },
-        { id: "police", icon: Shield, label: "Police", color: "bg-blue-500" },
+        { id: "security", icon: Shield, label: "Police", color: "bg-blue-500" },
         { id: "accident", icon: Car, label: "Accident", color: "bg-purple-500" },
-        { id: "disaster", icon: Zap, label: "Disaster", color: "bg-yellow-500" },
+        { id: "natural_disaster", icon: Zap, label: "Disaster", color: "bg-yellow-500" },
         { id: "other", icon: AlertTriangle, label: "Other", color: "bg-orange-500" },
     ]
 
@@ -119,47 +121,29 @@ export default function ReportIncident({ preSelectedType, onSubmit }: ReportInci
                 lat: location.lat,
                 lng: location.lng,
                 location_name: locationName,
-                report_source: "mobile-app",
+                            }
+
+            // Sent now when online; otherwise kept in the offline outbox and replayed exactly once.
+            const response: any = await submitReport(incidentData, selectedPhoto)
+            setQueuedOffline(Boolean(response.queued))
+            if (onSubmit) {
+                onSubmit({ ...incidentData, id: response.incident_id, queued: response.queued })
             }
-
-            const response = await incidentsAPI.create(incidentData)
-
-            if (response.success) {
-                const incidentId = response.incident_id
-
-                // Upload photo if selected
-                if (selectedPhoto) {
-                    try {
-                        await incidentsAPI.uploadFile(incidentId, selectedPhoto)
-                    } catch (error) {
-                        console.error("Error uploading photo:", error)
-                    }
-                }
-
-                // Call parent callback
-                if (onSubmit) {
-                    onSubmit({ ...incidentData, id: incidentId })
-                }
-
-                // Show success popup
-                setShowSuccessPopup(true)
-
-                // Reset form after 3 seconds
-                setTimeout(() => {
-                    setShowSuccessPopup(false)
-                    setSelectedType(null)
-                    setDescription("")
-                    setSeverity("medium")
-                    setIsAnonymous(false)
-                    setSelectedPhoto(null)
-                    setPhotoPreviewUrl(null)
-                    setCapturedLocation(null)
-                    setIsSubmitting(false)
-                }, 3000)
-            }
+            setShowSuccessPopup(true)
+            setTimeout(() => {
+                setShowSuccessPopup(false)
+                setSelectedType(null)
+                setDescription("")
+                setSeverity("medium")
+                setIsAnonymous(false)
+                setSelectedPhoto(null)
+                setPhotoPreviewUrl(null)
+                setCapturedLocation(null)
+                setIsSubmitting(false)
+            }, 3000)
         } catch (error) {
             console.error("Error submitting incident:", error)
-            alert("Failed to submit incident. Please try again.")
+            alert(error instanceof Error ? `Report rejected: ${error.message}` : "Failed to submit incident. Please try again.")
             setIsSubmitting(false)
         }
     }
@@ -227,7 +211,7 @@ export default function ReportIncident({ preSelectedType, onSubmit }: ReportInci
                                     step="0.000001"
                                     value={location?.lat || ""}
                                     onChange={(e) => handleManualLatChange(e.target.value)}
-                                    placeholder="e.g. 28.6139"
+                                    placeholder="e.g. 19.0760"
                                     className="w-full bg-muted/40 border border-border/50 rounded-xl px-3 py-2 text-xs font-mono focus:ring-1 focus:ring-primary outline-none"
                                 />
                             </div>
@@ -238,7 +222,7 @@ export default function ReportIncident({ preSelectedType, onSubmit }: ReportInci
                                     step="0.000001"
                                     value={location?.lng || ""}
                                     onChange={(e) => handleManualLngChange(e.target.value)}
-                                    placeholder="e.g. 77.2090"
+                                    placeholder="e.g. 72.8777"
                                     className="w-full bg-muted/40 border border-border/50 rounded-xl px-3 py-2 text-xs font-mono focus:ring-1 focus:ring-primary outline-none"
                                 />
                             </div>
@@ -287,6 +271,7 @@ export default function ReportIncident({ preSelectedType, onSubmit }: ReportInci
                             { value: "low", label: "Low", color: "bg-yellow-500" },
                             { value: "medium", label: "Medium", color: "bg-orange-500" },
                             { value: "high", label: "High", color: "bg-red-500" },
+                            { value: "critical", label: "Critical", color: "bg-red-700" },
                         ].map((level) => (
                             <button
                                 key={level.value}
@@ -405,7 +390,12 @@ export default function ReportIncident({ preSelectedType, onSubmit }: ReportInci
                 </button>
 
                 <p className="text-xs text-center text-muted-foreground">
-                    Emergency services will be notified immediately
+                    Works offline: if you have no signal, the report is saved and sent automatically when you reconnect.
+                </p>
+                <p className="text-[11px] text-center text-muted-foreground/80">
+                    By submitting you agree that your report, location and photo are shared with emergency dispatch and may be
+                    checked by an automated image-verification service. Photo metadata (EXIF/GPS) is removed on upload.
+                    Phone numbers are deleted 30 days after the incident is closed. False reports may be investigated.
                 </p>
             </div>
 
@@ -417,9 +407,11 @@ export default function ReportIncident({ preSelectedType, onSubmit }: ReportInci
                             <div className="w-16 h-16 rounded-full bg-success/20 flex items-center justify-center mb-4">
                                 <CheckCircle className="w-10 h-10 text-success" />
                             </div>
-                            <h2 className="text-xl font-bold mb-2">Alert Sent!</h2>
+                            <h2 className="text-xl font-bold mb-2">{queuedOffline ? "Saved offline" : "Report received"}</h2>
                             <p className="text-sm text-muted-foreground mb-4">
-                                Emergency services have been notified. Help is on the way.
+                                {queuedOffline
+                                    ? "You are offline. The report will be sent automatically as soon as you reconnect."
+                                    : "Dispatch has your report. Responders are sent once the report is verified."}
                             </p>
                             <div className="w-full bg-muted/30 rounded-full h-1 overflow-hidden">
                                 <div className="h-full bg-success rounded-full animate-pulse" style={{ width: '100%' }} />

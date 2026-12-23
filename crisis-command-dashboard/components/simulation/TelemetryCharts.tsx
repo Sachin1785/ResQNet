@@ -87,11 +87,11 @@ export default function TelemetryCharts({ ticksHistory, currentTick, className =
           <div className="grid grid-cols-2 gap-2 pt-1">
             <div className="bg-muted/50 border border-border/50 rounded-xl p-2 text-center">
               <div className="text-muted-foreground text-[10px] uppercase font-bold tracking-wider">Active Incidents</div>
-              <div className="text-red-500 text-lg font-mono font-bold">{data[data.length-1].activeIncidents}</div>
+              <div className="text-red-500 text-lg font-mono font-bold">{String(data[data.length-1].activeIncidents)}</div>
             </div>
             <div className="bg-muted/50 border border-border/50 rounded-xl p-2 text-center">
               <div className="text-muted-foreground text-[10px] uppercase font-bold tracking-wider">Dispatched Units</div>
-              <div className="text-cyan-500 text-lg font-mono font-bold">{data[data.length-1].busyUnits} / 30</div>
+              <div className="text-cyan-500 text-lg font-mono font-bold">{String(data[data.length-1].busyUnits)} / 30</div>
             </div>
           </div>
         )}

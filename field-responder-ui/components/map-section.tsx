@@ -1,186 +1,145 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { Navigation, Clock } from "lucide-react"
+import { Clock, Compass, Navigation, WifiOff } from "lucide-react"
+import {
+  TILE_ATTRIBUTION,
+  TILE_URL,
+  bearingDeg,
+  compass,
+  fetchRoute,
+  haversineKm,
+  prefetchTilesAround,
+} from "@/lib/offline-map"
 
 interface MapSectionProps {
   activeIncident?: any
 }
 
+const AVG_URBAN_KMH = 25 // used for the ETA estimate when no road route is available
+
+/**
+ * Responder navigation map. Road route from OSRM when reachable; otherwise a straight line with
+ * distance and compass bearing, so the screen stays useful with no routing server or no network.
+ * Tiles around the incident are prefetched into the service-worker cache.
+ */
 export default function MapSection({ activeIncident }: MapSectionProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const map = useRef<any>(null)
-  const [isClient, setIsClient] = useState(false)
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null)
-  const [routeInfo, setRouteInfo] = useState<{ distance: string; duration: string }>({
-    distance: "---",
-    duration: "---"
-  })
+  const [gpsError, setGpsError] = useState(false)
+  const [routeInfo, setRouteInfo] = useState({ distance: "---", duration: "---", bearing: "", fallback: false })
+
+  const dest = activeIncident?.lat != null ? { lat: Number(activeIncident.lat), lng: Number(activeIncident.lng) } : null
 
   useEffect(() => {
-    setIsClient(true)
-
-    // Get user's actual location
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          setUserLocation({
-            lat: position.coords.latitude,
-            lng: position.coords.longitude
-          })
-        },
-        (error) => {
-          console.error("Geolocation error:", error)
-          // Fallback to default location
-          setUserLocation({ lat: 28.6292, lng: 77.2295 })
-        }
-      )
-    } else {
-      // Fallback if geolocation not supported
-      setUserLocation({ lat: 28.6292, lng: 77.2295 })
+    if (!navigator.geolocation) {
+      setGpsError(true)
+      return
     }
+    const id = navigator.geolocation.watchPosition(
+      (p) => {
+        setGpsError(false)
+        setUserLocation({ lat: p.coords.latitude, lng: p.coords.longitude })
+      },
+      () => setGpsError(true),
+      { enableHighAccuracy: true, maximumAge: 10_000 },
+    )
+    return () => navigator.geolocation.clearWatch(id)
   }, [])
 
   useEffect(() => {
-    if (!mapContainer.current || !isClient || map.current || !userLocation) return
+    if (dest) prefetchTilesAround(dest.lat, dest.lng)
+  }, [dest?.lat, dest?.lng]) // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Dynamically import Leaflet only on the client side
-    const initMap = async () => {
-      // Import Leaflet and its CSS
+  useEffect(() => {
+    if (!mapContainer.current || !dest) return
+    let cancelled = false
+    const start = userLocation
+
+    const init = async () => {
       const L = (await import("leaflet")).default
       await import("leaflet/dist/leaflet.css")
-      await import("leaflet-routing-machine")
-      await import("leaflet-routing-machine/dist/leaflet-routing-machine.css")
-
-      // Use actual user location and incident location
-      const destLat = activeIncident?.lat || userLocation.lat
-      const destLng = activeIncident?.lng || userLocation.lng
-      const startLat = userLocation.lat
-      const startLng = userLocation.lng
-
-      // Initialize map centered on transition between start and end
-      map.current = L.map(mapContainer.current!).setView([(startLat + destLat) / 2, (startLng + destLng) / 2], 13)
-
-      // Add modern tile layer
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: "&copy; OpenStreetMap contributors &copy; CartoDB",
-        maxZoom: 19,
-      }).addTo(map.current)
-
-      // Custom icons
-      const startIcon = L.divIcon({
-        html: `
-          <div class="flex items-center justify-center w-10 h-10 bg-white rounded-full shadow-lg border-3 border-[#007aff]">
-            <div class="w-3 h-3 bg-[#007aff] rounded-full"></div>
-          </div>
-        `,
-        className: "",
-        iconSize: [40, 40],
-        iconAnchor: [20, 20],
-      })
-
-      const endIcon = L.divIcon({
-        html: `
-          <div class="flex items-center justify-center w-12 h-12 bg-[#ff3b30] rounded-full shadow-xl border-3 border-white animate-pulse">
-            <svg class="w-6 h-6 text-white" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-13c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5z"/>
-            </svg>
-          </div>
-        `,
-        className: "",
-        iconSize: [48, 48],
-        iconAnchor: [24, 24],
-      })
-
-      // Add routing control
-      const routing = (L as any).Routing.control({
-        waypoints: [
-          L.latLng(startLat, startLng),
-          L.latLng(destLat, destLng),
-        ],
-        lineOptions: {
-          styles: [
-            {
-              color: "#007aff",
-              opacity: 0.9,
-              weight: 6,
-            },
-          ],
-          extendToWaypoints: true,
-          missingRouteTolerance: 0,
-        },
-        createMarker: function (i: number, waypoint: any, n: number) {
-          const marker = L.marker(waypoint.latLng, {
-            icon: i === 0 ? startIcon : endIcon,
-            draggable: false,
-          })
-
-          if (i === 0) {
-            marker.bindPopup("<strong>Your Location</strong>")
-          } else {
-            marker.bindPopup(`<strong>Incident Site</strong><br/>${activeIncident?.type || 'Emergency'} - ${activeIncident?.location_name || 'Active Zone'}`)
-          }
-
-          return marker
-        },
-        routeWhileDragging: false,
-        addWaypoints: false,
-        show: false,
-        fitSelectedRoutes: true,
-      }).addTo(map.current)
-
-      // Listen for route calculation
-      routing.on('routesfound', function (e: any) {
-        const routes = e.routes
-        const summary = routes[0].summary
-
-        // Calculate distance in km
-        const distanceKm = (summary.totalDistance / 1000).toFixed(1)
-        const distanceStr = distanceKm === "0.0" ? `${summary.totalDistance.toFixed(0)}m` : `${distanceKm}km`
-
-        // Calculate duration in minutes
-        const durationMin = Math.ceil(summary.totalTime / 60)
-        const durationStr = durationMin < 60 ? `${durationMin}min` : `${Math.floor(durationMin / 60)}h ${durationMin % 60}min`
-
-        setRouteInfo({
-          distance: distanceStr,
-          duration: durationStr
-        })
-      })
-
-      // Hide the routing control container
-      const routingContainer = document.querySelector(".leaflet-routing-container")
-      if (routingContainer) {
-        ; (routingContainer as HTMLElement).style.display = "none"
-      }
-    }
-
-    initMap()
-
-    return () => {
+      if (cancelled || !mapContainer.current) return
       if (map.current) {
         map.current.remove()
         map.current = null
       }
+      const m = L.map(mapContainer.current).setView(start ? [(start.lat + dest.lat) / 2, (start.lng + dest.lng) / 2] : [dest.lat, dest.lng], 14)
+      map.current = m
+      L.tileLayer(TILE_URL, { attribution: TILE_ATTRIBUTION, maxZoom: 19 }).addTo(m)
+
+      const endIcon = L.divIcon({
+        html: '<div style="width:22px;height:22px;border-radius:50%;background:#ff3b30;border:3px solid white;box-shadow:0 0 8px rgba(0,0,0,.4)"></div>',
+        className: "",
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+      })
+      L.marker([dest.lat, dest.lng], { icon: endIcon })
+        .addTo(m)
+        .bindPopup(`<strong>Incident site</strong><br/>${activeIncident?.type || "Emergency"} - ${activeIncident?.location_name || ""}`)
+      if (!start) return
+
+      const startIcon = L.divIcon({
+        html: '<div style="width:18px;height:18px;border-radius:50%;background:#007aff;border:3px solid white;box-shadow:0 0 6px rgba(0,0,0,.4)"></div>',
+        className: "",
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      })
+      L.marker([start.lat, start.lng], { icon: startIcon }).addTo(m).bindPopup("<strong>You</strong>")
+
+      const route = await fetchRoute(start, dest)
+      if (cancelled) return
+      const straightKm = haversineKm(start, dest)
+      const fmtKm = (km: number) => (km < 1 ? `${Math.round(km * 1000)}m` : `${km.toFixed(1)}km`)
+      const fmtMin = (min: number) => (min < 60 ? `${Math.ceil(min)}min` : `${Math.floor(min / 60)}h ${Math.ceil(min % 60)}min`)
+      if (route) {
+        const line = L.polyline(route.coords, { color: "#007aff", weight: 6, opacity: 0.9 }).addTo(m)
+        m.fitBounds(line.getBounds(), { padding: [40, 40] })
+        setRouteInfo({ distance: fmtKm(route.distanceKm), duration: fmtMin(route.durationMin), bearing: "", fallback: false })
+      } else {
+        const line = L.polyline([[start.lat, start.lng], [dest.lat, dest.lng]], { color: "#f59e0b", weight: 4, dashArray: "8 8" }).addTo(m)
+        m.fitBounds(line.getBounds(), { padding: [40, 40] })
+        const deg = bearingDeg(start, dest)
+        setRouteInfo({
+          distance: fmtKm(straightKm),
+          duration: `~${fmtMin((straightKm * 1.4 * 60) / AVG_URBAN_KMH)}`,
+          bearing: `${Math.round(deg)}° ${compass(deg)}`,
+          fallback: true,
+        })
+      }
     }
-  }, [isClient, activeIncident, userLocation])
+    init()
+    return () => {
+      cancelled = true
+    }
+    // Re-route when the incident changes or the unit has moved meaningfully.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dest?.lat, dest?.lng, userLocation ? Math.round(userLocation.lat * 500) : null, userLocation ? Math.round(userLocation.lng * 500) : null])
+
+  useEffect(
+    () => () => {
+      if (map.current) {
+        map.current.remove()
+        map.current = null
+      }
+    },
+    [],
+  )
 
   return (
     <div className="w-full h-full relative z-0">
       <div ref={mapContainer} className="w-full h-full" />
-
-      {/* ETA and Distance Overlay */}
       <div className="absolute top-3 right-3 z-[1000] flex flex-col gap-2">
-        {/* Distance Card */}
         <div className="glass-strong rounded-xl px-3 py-2 shadow-apple-lg border border-border/50 min-w-[100px]">
           <div className="flex items-center gap-1.5 mb-0.5">
             <Navigation className="w-3.5 h-3.5 text-primary" />
-            <span className="text-[9px] font-semibold text-muted-foreground uppercase tracking-wide">Distance</span>
+            <span className="text-[9px] font-semibold text-muted-foreground uppercase tracking-wide">
+              {routeInfo.fallback ? "Straight line" : "Distance"}
+            </span>
           </div>
           <div className="text-xl font-bold text-foreground">{routeInfo.distance}</div>
         </div>
-
-        {/* ETA Card */}
         <div className="glass-strong rounded-xl px-3 py-2 shadow-apple-lg border border-border/50 min-w-[100px]">
           <div className="flex items-center gap-1.5 mb-0.5">
             <Clock className="w-3.5 h-3.5 text-success" />
@@ -188,8 +147,22 @@ export default function MapSection({ activeIncident }: MapSectionProps) {
           </div>
           <div className="text-xl font-bold text-success">{routeInfo.duration}</div>
         </div>
+        {routeInfo.bearing && (
+          <div className="glass-strong rounded-xl px-3 py-2 shadow-apple-lg border border-amber-500/50 min-w-[100px]">
+            <div className="flex items-center gap-1.5 mb-0.5">
+              <Compass className="w-3.5 h-3.5 text-amber-500" />
+              <span className="text-[9px] font-semibold text-muted-foreground uppercase tracking-wide">Heading</span>
+            </div>
+            <div className="text-lg font-bold">{routeInfo.bearing}</div>
+          </div>
+        )}
       </div>
+      {(gpsError || routeInfo.fallback) && (
+        <div className="absolute bottom-3 left-3 right-3 z-[1000] rounded-lg bg-amber-600/90 text-white text-xs px-3 py-2 flex items-center gap-2">
+          <WifiOff className="w-4 h-4" />
+          {gpsError ? "GPS unavailable: showing the incident only." : "Routing server unreachable: straight-line guidance."}
+        </div>
+      )}
     </div>
   )
 }
-

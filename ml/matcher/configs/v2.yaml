@@ -1,0 +1,19 @@
+# Frozen-backbone ResQNetMatcher (the notebook's v2 setup).
+version: v2
+seed: 42
+output_dir: ml/matcher/checkpoints/v2
+data:
+  records_jsonl: ml/data/disastervqa_claims.jsonl   # built by the notebook export cell; not in git
+  split_dir: ml/splits
+model:
+  backbone: google/siglip-base-patch16-224
+  hidden: 512
+  unfreeze_last_n: 0          # R-2.4 experiment: 1 or 2, with backbone_lr 1e-6..5e-6
+optim:
+  head_lr: 1.0e-4
+  backbone_lr: 2.0e-6
+  weight_decay: 0.01
+train:
+  batch_size: 32
+  epochs: 15
+  early_stop_patience: 3      # on validation AUPRC

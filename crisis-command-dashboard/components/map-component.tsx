@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import DeckGL from "@deck.gl/react";
 import { ScatterplotLayer, PathLayer, TextLayer } from "@deck.gl/layers";
+import { HeatmapLayer } from "@deck.gl/aggregation-layers";
 import MapLibreMap from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { fetchRoadGeometry } from "@/lib/routing";
@@ -37,7 +38,19 @@ interface MapComponentProps {
   }>;
   isLocationPickerActive?: boolean;
   onMapClick?: (lat: number, lng: number) => void;
+  geofences?: Array<{ id: number; name: string; lat: number; lng: number; radius: number; zone_type: string }>;
+  heatmapPoints?: Array<[number, number, number]>;
+  showHeatmap?: boolean;
+  isZoneDrawActive?: boolean;
 }
+
+const ZONE_COLORS: Record<string, [number, number, number]> = {
+  danger: [220, 38, 38],
+  evacuation: [234, 88, 12],
+  restricted: [126, 34, 206],
+  safe: [22, 163, 74],
+  staging: [37, 99, 235],
+};
 
 const CARTO_LIGHT_STYLE = {
   version: 8,
@@ -86,6 +99,10 @@ export default function MapComponent({
   resources = [],
   isLocationPickerActive,
   onMapClick,
+  geofences = [],
+  heatmapPoints = [],
+  showHeatmap = false,
+  isZoneDrawActive = false,
 }: MapComponentProps) {
   // Default camera center (detect from incidents or Mumbai fallback)
   const defaultCenter = useMemo(() => {
@@ -107,7 +124,7 @@ export default function MapComponent({
     x: number;
     y: number;
     object: any;
-    type: "incident" | "person" | "resource" | "route";
+    type: "incident" | "person" | "resource" | "route" | "zone";
   } | null>(null);
 
   // Road geometry cache state: routeKey -> [lng, lat][]
@@ -288,6 +305,38 @@ export default function MapComponent({
   );
 
   const layers = [
+    // 0a. Incident density heatmap (last 30 days, weighted by severity x reports)
+    ...(showHeatmap && heatmapPoints.length > 0
+      ? [
+          new HeatmapLayer({
+            id: "incident-heatmap",
+            data: heatmapPoints,
+            getPosition: (d: any) => [d[1], d[0]],
+            getWeight: (d: any) => d[2],
+            radiusPixels: 60,
+            intensity: 1.2,
+            threshold: 0.05,
+          }),
+        ]
+      : []),
+
+    // 0b. Geofence zones (radius in metres)
+    new ScatterplotLayer({
+      id: "geofence-zones",
+      data: geofences,
+      pickable: true,
+      radiusUnits: "meters",
+      getPosition: (d: any) => [d.lng, d.lat],
+      getRadius: (d: any) => d.radius,
+      getFillColor: (d: any) => [...(ZONE_COLORS[d.zone_type] || [220, 38, 38]), 45],
+      stroked: true,
+      getLineColor: (d: any) => [...(ZONE_COLORS[d.zone_type] || [220, 38, 38]), 220],
+      lineWidthUnits: "pixels",
+      getLineWidth: 2,
+      onHover: (info) =>
+        setHoverInfo(info.object ? { x: info.x, y: info.y, object: info.object, type: "zone" } : null),
+    }),
+
     // 1. Dispatch Path Layer (Turn-by-turn road snapping lines)
     new PathLayer({
       id: "live-dispatch-routes",
@@ -416,7 +465,7 @@ export default function MapComponent({
         controller={true}
         layers={layers}
         onClick={handleClick}
-        getCursor={() => (isLocationPickerActive ? "crosshair" : "grab")}
+        getCursor={() => (isLocationPickerActive || isZoneDrawActive ? "crosshair" : "grab")}
       >
         <MapLibreMap mapStyle={CARTO_LIGHT_STYLE as any} />
       </DeckGL>
@@ -434,6 +483,11 @@ export default function MapComponent({
                 </span>
               )}
             </span>
+          </div>
+        )}
+        {isZoneDrawActive && (
+          <div className="bg-red-900/90 backdrop-blur-md border border-red-500 rounded-lg px-3 py-2 shadow-lg text-xs text-red-100 animate-pulse">
+            🛑 Click the map to place the geofence zone centre
           </div>
         )}
         {isLocationPickerActive && (
@@ -509,6 +563,15 @@ export default function MapComponent({
               <div className="text-white font-medium">{hoverInfo.object.responderName} ({hoverInfo.object.role})</div>
               <div className="text-slate-300 text-[10px] mt-1">
                 Destination: <span className="text-white font-semibold">{hoverInfo.object.incidentTitle}</span>
+              </div>
+            </div>
+          )}
+
+          {hoverInfo.type === "zone" && (
+            <div>
+              <div className="font-bold text-sm text-red-300">{hoverInfo.object.name}</div>
+              <div className="text-slate-300 text-[11px] capitalize">
+                {hoverInfo.object.zone_type} zone • {Math.round(hoverInfo.object.radius)} m radius
               </div>
             </div>
           )}

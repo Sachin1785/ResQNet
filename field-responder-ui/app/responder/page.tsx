@@ -1,7 +1,8 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { useRouter } from "next/navigation"
+import { useRequireSession } from "@/hooks/use-session"
+import ConnectivityBanner from "@/components/connectivity-banner"
 import BottomNav from "@/components/bottom-nav"
 import { useResponderLocation } from "@/hooks/use-responder-location"
 
@@ -13,52 +14,15 @@ import TeamView from "@/components/team-view"
 import ProfileView from "@/components/profile-view"
 
 export default function ResponderPage() {
-    const router = useRouter()
-    const [currentUser, setCurrentUser] = useState<any>(null)
+    const session = useRequireSession(["responder"])
+    const currentUser = session?.user ?? null
     const [personnelId, setPersonnelId] = useState<number | null>(null)
     const [activeTab, setActiveTab] = useState("mission")
 
-    // Check authentication
+    // The personnel id is in the token (set at login) for responders.
     useEffect(() => {
-        const token = localStorage.getItem('authToken')
-        const userStr = localStorage.getItem('currentUser')
-
-        if (!token || !userStr) {
-            router.push('/')
-            return
-        }
-
-        const user = JSON.parse(userStr)
-
-        // Check if user is a responder
-        if (user.role !== 'responder') {
-            router.push('/user')
-            return
-        }
-
-        setCurrentUser(user)
-
-        // Fetch personnel ID
-        const fetchPersonnelId = async () => {
-            try {
-                // Determine API base URL - ensure it matches what other components use
-                const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
-                const response = await fetch(`${API_BASE_URL}/personnel/user/${user.id}`, {
-                    headers: {
-                        'ngrok-skip-browser-warning': 'true',
-                    },
-                });
-                const data = await response.json();
-                if (data.success && data.personnel) {
-                    setPersonnelId(data.personnel.id);
-                }
-            } catch (error) {
-                console.error("Failed to fetch personnel ID", error);
-            }
-        };
-        fetchPersonnelId();
-
-    }, [router])
+        if (currentUser?.personnel_id) setPersonnelId(currentUser.personnel_id)
+    }, [currentUser?.personnel_id])
 
     // Start location pulse with actual PERSONNEL ID
     useResponderLocation(personnelId, !!personnelId)
@@ -95,6 +59,7 @@ export default function ResponderPage() {
         <div className="min-h-screen bg-background text-foreground w-full">
             {/* Mobile viewport container - responsive for all screen sizes */}
             <div className="flex flex-col h-screen w-full bg-background overflow-hidden max-w-[430px] mx-auto px-2">
+                <ConnectivityBanner />
                 {/* Main content area */}
                 <div className="flex-1 overflow-hidden">
                     {renderView()}

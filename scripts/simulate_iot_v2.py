@@ -6,7 +6,12 @@ from datetime import datetime
 
 # Configuration
 # Use the local URL or your ngrok URL for testing
-SERVER_URL = "http://localhost:5000/api/iot/stream"
+import os
+
+# Set RESQNET_API_URL (e.g. https://<host>/api) and IOT_DEVICE_KEY (shared gateway key, or the node
+# key returned when an admin registered the node). Nodes must be registered before they stream.
+SERVER_URL = os.getenv("RESQNET_API_URL", "http://localhost:5000/api").rstrip("/") + "/iot/stream"
+DEVICE_HEADERS = {"X-Device-Key": os.getenv("IOT_DEVICE_KEY", "")}
 
 # Sample System IDs
 SYSTEM_IDS = ["system1A", "system2B"]
@@ -57,7 +62,7 @@ def run_simulation():
             for sid in SYSTEM_IDS:
                 payload = get_mock_sensor_data(sid)
                 try:
-                    res = requests.post(SERVER_URL, json=payload, timeout=5)
+                    res = requests.post(SERVER_URL, json=payload, headers=DEVICE_HEADERS, timeout=5)
                     status = "OK" if res.status_code == 200 else f"ERR {res.status_code}"
                     alert_count = res.json().get('alerts_triggered', 0) if res.status_code == 200 else 0
                     

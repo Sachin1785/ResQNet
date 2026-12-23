@@ -1,0 +1,11 @@
+# Dispatch worker: torch (CPU) + module2 allocator + the backend code it imports.
+FROM python:3.13-slim
+ENV PYTHONUNBUFFERED=1 UV_LINK_MODE=copy
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /usr/local/bin/uv
+WORKDIR /app
+COPY resqnet-module2/ /app/resqnet-module2/
+COPY backend/ /app/backend/
+RUN cd resqnet-module2 && uv sync --extra worker --no-dev \
+    && uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+WORKDIR /app/backend
+CMD ["/app/resqnet-module2/.venv/bin/python", "ai_dispatch_worker.py"]

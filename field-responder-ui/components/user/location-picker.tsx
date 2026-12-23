@@ -1,5 +1,6 @@
 "use client"
 
+import { TILE_ATTRIBUTION, TILE_URL } from "@/lib/offline-map"
 import { useEffect, useRef, useState } from "react"
 import { MapPin, Crosshair } from "lucide-react"
 
@@ -18,7 +19,7 @@ export default function LocationPicker({ initialLocation, onChange }: LocationPi
         setIsClient(true)
     }, [])
 
-    const defaultLoc = initialLocation || { lat: 28.6139, lng: 77.2090 }
+    const defaultLoc = initialLocation || { lat: 19.0760, lng: 72.8777 }
 
     useEffect(() => {
         if (!mapContainer.current || !isClient || map.current) return
@@ -29,8 +30,8 @@ export default function LocationPicker({ initialLocation, onChange }: LocationPi
 
             map.current = L.map(mapContainer.current!).setView([defaultLoc.lat, defaultLoc.lng], 15)
 
-            L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-                attribution: "&copy; OpenStreetMap contributors &copy; CartoDB",
+            L.tileLayer(TILE_URL, {
+                attribution: TILE_ATTRIBUTION,
                 maxZoom: 19,
             }).addTo(map.current)
 

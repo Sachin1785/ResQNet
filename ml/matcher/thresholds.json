@@ -1,0 +1,9 @@
+{
+  "version": "uncalibrated-default",
+  "note": "Placeholder until `python -m ml.matcher.calibrate` is run on the v2 checkpoint's validation logits. Do not report metrics at these values.",
+  "temperature": 1.0,
+  "tau_lo": 0.35,
+  "tau_hi": 0.65,
+  "precision_target": 0.85,
+  "recall_min": 0.5
+}

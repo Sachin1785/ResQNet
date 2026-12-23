@@ -1,7 +1,8 @@
 "use client"
 
-import { useState, useEffect } from "react"
-import { useRouter } from "next/navigation"
+import { useState } from "react"
+import { useRequireSession } from "@/hooks/use-session"
+import ConnectivityBanner from "@/components/connectivity-banner"
 import BottomNav from "@/components/bottom-nav"
 
 // User Views
@@ -14,32 +15,12 @@ import SafetyGuide from "@/components/user/safety-guide"
 import VoiceBot from "@/components/user/voice-bot"
 
 export default function UserPage() {
-    const router = useRouter()
-    const [currentUser, setCurrentUser] = useState<any>(null)
+    // Citizens; dispatchers/admins may also use the citizen screens to file a report.
+    const session = useRequireSession(["citizen", "dispatcher", "admin"])
+    const currentUser = session?.user ?? null
     const [activeTab, setActiveTab] = useState("home")
     const [preSelectedType, setPreSelectedType] = useState<string | undefined>(undefined)
     const [activeIncident, setActiveIncident] = useState<any>(null)
-
-    // Check authentication
-    useEffect(() => {
-        const token = localStorage.getItem('authToken')
-        const userStr = localStorage.getItem('currentUser')
-
-        if (!token || !userStr) {
-            router.push('/')
-            return
-        }
-
-        const user = JSON.parse(userStr)
-
-        // Check if user is a regular user
-        if (user.role !== 'user') {
-            router.push('/responder')
-            return
-        }
-
-        setCurrentUser(user)
-    }, [router])
 
     const handleNavigateToReport = (type: string) => {
         setPreSelectedType(type)
@@ -90,13 +71,14 @@ export default function UserPage() {
         <div className="min-h-screen bg-background text-foreground w-full">
             {/* Mobile viewport container - responsive for all screen sizes */}
             <div className="flex flex-col h-screen w-full bg-background overflow-hidden max-w-[430px] mx-auto px-2">
+                <ConnectivityBanner />
                 {/* Main content area */}
                 <div className="flex-1 overflow-hidden">
                     {renderView()}
                 </div>
 
-                {/* Voice Bot Arya - TEMP HIDDEN */}
-                {/* <VoiceBot /> */}
+                {/* Voice dispatcher: the conversation now ends in a real incident report */}
+                <VoiceBot />
 
                 {/* Bottom Navigation */}
                 <BottomNav activeTab={activeTab} onTabChange={setActiveTab} mode="user" />

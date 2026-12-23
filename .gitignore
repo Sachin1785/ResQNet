@@ -52,3 +52,6 @@ loadtest/results/
 # playwright
 field-responder-ui/test-results/
 field-responder-ui/playwright-report/
+
+# ONE simulator checkout (kept outside the repo)
+sos-mesh-research/sim/

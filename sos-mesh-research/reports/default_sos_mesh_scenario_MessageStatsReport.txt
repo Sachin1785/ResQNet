@@ -1,0 +1,20 @@
+Message stats for scenario default_sos_mesh_scenario
+sim_time: 6365.0000
+created: 71
+started: 4657
+relayed: 4648
+aborted: 8
+dropped: 0
+removed: 0
+delivered: 43
+delivery_prob: 0.6056
+response_prob: 0.0000
+overhead_ratio: 107.0930
+latency_avg: 2081.3721
+latency_med: 1928.0000
+hopcount_avg: 4.6279
+hopcount_med: 5
+buffertime_avg: NaN
+buffertime_med: NaN
+rtt_avg: NaN
+rtt_med: NaN

@@ -1,0 +1,59 @@
+{
+  "protocol_version": "1.0-IEEE-Preregistered",
+  "created_utc": "2026-10-08T18:55:00Z",
+  "commit_intent": "Pre-registered evaluation protocol and parameter freeze before test execution",
+  "constants": {
+    "lambda_decay_per_min": 0.0513,
+    "lambda_derivation": "-ln(0.95), reflecting 5% survival loss per minute of emergency transit delay (Larsen et al. 1993 baseline)",
+    "sensitivity_lambdas_per_min": [0.0202, 0.0513, 0.1054],
+    "agency_speeds_mps": {
+      "0_police": 16.5,
+      "1_fire": 11.0,
+      "2_ambulance": 14.0
+    },
+    "affinity_weights": {
+      "w_dist": 0.50,
+      "w_role": 0.30,
+      "w_sev": 0.20
+    },
+    "scale_normalization": {
+      "distance": "1 / (1 + d_km) in (0, 1]",
+      "role": "(r_raw - 0.5) / 1.5 in [0, 1]",
+      "severity": "(s_raw - 0.8) / 2.2 in [0, 1]"
+    },
+    "viability_threshold": 0.50,
+    "synergy_map": [1.0, 1.0, 1.10, 1.15],
+    "scalarization_weights": {
+      "w_eff": 0.40,
+      "w_fair": 0.40,
+      "w_min": 0.20
+    }
+  },
+  "seeds": {
+    "training_seeds": "1000-1999 (disjoint 1000 scenes)",
+    "tuning_seeds": "0-49 (50 scenes, exploratory and pipeline validation)",
+    "test_seeds": "200-249 (50 fresh held-out scenes, executed once post-freeze)",
+    "archived_v1_seeds": "100-119 (burned exploratory v1 results)"
+  },
+  "baselines": [
+    "Nearest-Neighbour (Greedy distance)",
+    "Hungarian Pure Distance (Distance-optimal matching)",
+    "Hungarian on Normalized P (Teacher heuristic)",
+    "Greedy-Delta-J (Marginal evaluator objective gain, resolving circularity)",
+    "Round-Robin (Nominal reference, transit time priced)",
+    "Exact MIP / Brute Force (Globally optimal J* on instances <= 8x8)",
+    "ResQNet (EvolveGCN + Trained Transformer Scorer + Hungarian)"
+  ],
+  "ablations": [
+    "ResQNet Full",
+    "Ablation: Static GCN (no temporal edge recurrence)",
+    "Ablation: Hand-designed P Only (no transformer refinement)",
+    "Ablation: No Fairness in P (uniform severity/urgency)",
+    "Ablation: No Synergy (auxiliary check on evaluator sensitivity)"
+  ],
+  "statistical_testing": {
+    "test": "Paired Wilcoxon signed-rank test across 50 test seeds",
+    "correction": "Holm-Bonferroni step-down procedure for family-wise error rate control",
+    "effect_size": "Rank-biserial correlation with B=2000 bootstrap 95% confidence intervals"
+  }
+}

@@ -1,0 +1,42 @@
+# Default settings for the SosMeshRouter simulation
+#
+
+Scenario.name = default_sos_mesh_scenario
+Scenario.simulateConnections = true
+Scenario.updateInterval = 1.0
+Scenario.endTime = 43200
+
+Scenario.nrofHostGroups = 2
+
+# Group 1 - Pedestrians
+Group1.groupID = p
+Group1.nrofHosts = 100
+Group1.movementModel = ShortestPathMapBasedMovement
+Group1.router = SosMeshRouter
+Group1.transmitSpeed = 250k
+Group1.transmitRange = 30
+Group1.bufferSize = 5M
+
+# Group 2 - Vehicles
+Group2.groupID = v
+Group2.nrofHosts = 10
+Group2.movementModel = ShortestPathMapBasedMovement
+Group2.router = SosMeshRouter
+Group2.transmitSpeed = 250k
+Group2.transmitRange = 100
+Group2.bufferSize = 50M
+
+# Router parameters
+SosMeshRouter.ttl = 10
+
+Events.nrof = 1
+Events1.class = MessageEventGenerator
+Events1.interval = 60,120
+Events1.size = 1k,2k
+Events1.hosts = 0,99
+Events1.prefix = M
+
+Report.nrofReports = 2
+Report.reportDir = reports/
+Report.Report1 = MessageStatsReport
+Report.Report2 = DeliveryPredictabilityReport

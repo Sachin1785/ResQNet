@@ -1,3 +1,9 @@
+> [!WARNING]
+> **Superseded.** This is the original specification. `RESOURCE_ALLOCATION_ALGORITHM.md` and
+> `RESOURCE_ALLOCATOR_ENGINE_SPEC_FIXED.md` mark what is implemented. In the code, the "MARL controller"
+> is a fixed penalty/bonus rule (`resqnet/middle_loop/marl_controller.py`) that dispatch never calls,
+> and the MCFP quota hook in `solve_rounds` is a no-op (`core/dispatch_rounds.py`).
+
 # ResQNet AI Resource Allocation Engine: Comprehensive Technical Specification
 
 > [!NOTE]

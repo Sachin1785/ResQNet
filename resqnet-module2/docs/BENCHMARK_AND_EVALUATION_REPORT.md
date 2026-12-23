@@ -1,4 +1,11 @@
 # ResQNet: Empirical Performance Benchmark & Methodological Evaluation Report
+
+> [!NOTE]
+> **Frozen v1 report (added at merge).** The CSVs behind it are in `results/v1-preregistered/`, with a
+> README listing known issues. In Table IV, the ResQNet J values at the 2% and 10% decay rates
+> (0.3323, 0.3239) do not match `lambda_sensitivity.csv` (0.3355, 0.3173); the paper draft uses the
+> CSV values. The scorer and training script used here are `weights/legacy-v1/` and
+> `scripts/legacy/train_v1.py`.
 **Conference Template Compliance: IEEE Standard Multi-Objective Resource Allocation Evaluation**  
 **Protocol Status:** Pre-Registered, Frozen Hyperparameters, Single-Run Held-Out Test Evaluation  
 **Evaluation Dataset:** $N = 50$ Synthetic Disaster Scenarios (Seeds 200–249)  

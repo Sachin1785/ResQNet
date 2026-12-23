@@ -15,7 +15,10 @@ Measured results:
   median ack.
 - **Allocator:** a real benchmark replaces the placeholder table.
 - **Mesh:** the gossip protocol delivers 100% of SOS messages at a quarter of epidemic flooding's
-  transmissions.
+  transmissions. *(Pending re-run, added at merge: in `sim/mesh/simulator.py` only gossip spreads
+  delivery ACKs, and line 144 lets every protocol see which messages were delivered. With ACKs for
+  epidemic too, both need about 25 transmissions per delivered P0; without the oracle, gossip needs
+  about 73. Re-run with every protocol given the same ACK and duty cycle before citing this.)*
 
 **Not done**, because each needs something only you can provide:
 - revoking the leaked Gemini key;

@@ -1,3 +1,10 @@
+> [!WARNING]
+> **Status: target architecture, not implemented in this branch.** The system as built is a single
+> Flask process on SQLite (WAL); see `docs/ARCHITECTURE.md` and `docs/capacity.md` for what runs today
+> and when to migrate. PostgreSQL/PostGIS, Kafka, Redis streams and Terraform described below do not
+> exist here (a partial PostgreSQL/Kinesis prototype lives on branch `cloud_version`). MARL refers to
+> `MARLController`, a fixed penalty heuristic, not a learned policy.
+
 # ResQNet Cloud & Distributed Deployment Architecture
 
 To scale ResQNet from a localized prototype to a resilient, nation-scale emergency management system, the architecture must transition from a monolithic daemon into a horizontally scalable, fault-tolerant microservices mesh. During a major disaster, traffic spikes are massive, and system downtime translates to loss of life.

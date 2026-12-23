@@ -193,6 +193,13 @@ We created `sos-mesh-research/sim/src/routing/SosMeshRouter.java` extending `Act
 
 ### 6.3 Simulation Results & Algorithmic Proof
 
+> [!WARNING]
+> **Pending re-run.** The report behind the table below is not in the repo. The only committed
+> report (`sos-mesh-research/reports/default_sos_mesh_scenario_MessageStatsReport.txt`) is from a run
+> stopped at 6,365 s of the planned 43,200 s: 71 messages created, 43 delivered (60.56%), 4.63 average
+> hops, overhead 107.09. Cite none of these numbers until a complete run (report, settings file and
+> random seed committed, several seeds, baseline routers under the same settings) replaces them.
+
 The ONE Simulator executed the scenario via `one.bat -b 1` and produced the following mathematical proofs of our algorithm's efficiency (`MessageStatsReport`):
 
 | Metric | Result | Analysis |
@@ -205,6 +212,11 @@ The ONE Simulator executed the scenario via `one.bat -b 1` and produced the foll
 ---
 
 ## 7. Comprehensive Comparison Table: ResQNet vs Baselines
+
+> [!WARNING]
+> **Pending.** The AODV and QualityBLE figures are not measured here and have no citation yet, and the
+> ResQNet delivery rate is the unverified 94.58% above. Replace with baselines run in the same simulator
+> and scenario, or with cited published figures, before using this table.
 
 | Dimension | Standard AODV (Route-based) | QualityBLE (Priority Flood) | ResQNet SOS Mesh (Ours) |
 |---|---|---|---|

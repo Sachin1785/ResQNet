@@ -17,13 +17,14 @@ responders accept, navigate and chat from the field app.
 | Path | What it is |
 |---|---|
 | `backend/` | Flask + Flask-SocketIO API (gevent). JWT auth + roles, single ingestion service, trust engine, assignment lifecycle, DB job queue, SMS/IoT/mesh/voice channels. SQLite (WAL) with versioned migrations. |
-| `backend/ai_dispatch_worker.py` | Dispatch daemon. Uses the ResQNet allocator from `resqnet-module2` (multi-round Hungarian with team slots and synergy, MCFP regional guidance) when torch is available, otherwise a greedy nearest-unit fallback. Only dispatches incidents the trust engine marks dispatchable. |
-| `resqnet-module2/` | Allocation research code: `solve_rounds`, slots/synergy scoring, MCFP planner, EvolveGCN + pair-scorer models and a real imitation-learning `train.py` with a validation gate. |
+| `backend/ai_dispatch_worker.py` | Dispatch daemon. Uses the ResQNet allocator from `resqnet-module2` (multi-round Hungarian with team slots and synergy; the MCFP regional planner runs but its quotas are not yet applied) when torch is available, otherwise a greedy nearest-unit fallback. Only dispatches incidents the trust engine marks dispatchable. |
+| `resqnet-module2/` | Allocation research code: `solve_rounds`, slots/synergy scoring, MCFP planner, EvolveGCN + pair-scorer models and a real imitation-learning `train.py` with a validation gate. Pre-registered 50-seed evaluation (`scripts/run_benchmarks_and_ablations.py`, frozen results in `results/v1-preregistered/`). |
 | `crisis-command-dashboard/` | Next.js dashboard for dispatchers/admins: live map (deck.gl), review queue, geofence drawing, heatmap, per-incident chat, AI audit, simulation mode. |
 | `field-responder-ui/` | Next.js PWA for citizens and responders: report (works offline), voice dispatcher, mission view with accept/decline, GPS over Socket.IO, incident chat. |
 | `ml/` | ResQNetMatcher (SigLIP image-claim consistency): data pipeline, training, calibration, evaluation, runtime. Image recapture detection (synthetic moire + FFT/SVM baseline + CNN). Disaster classification and ordinal severity. |
 | `sim/mesh/` | Discrete-time DTN simulator comparing epidemic, spray-and-wait and the ResQNet gossip protocol. |
-| `sos-mesh-app/` | Android SOS Mesh app. `mesh-core` (protocol logic, Kotlin/JVM, tested) and `app` (Android shell, needs the Android SDK). |
+| `sos-mesh-app/` | Android SOS Mesh app. `mesh-core` (protocol logic, Kotlin/JVM, tested), `app` (Android shell on `mesh-core`, needs the Android SDK) and `android-gatt` (working BLE GATT gossip app, uploads to the signed mesh endpoints). |
+| `sos-mesh-research/` | ONE simulator router (`SosMeshRouter.java`), scenario settings and reports. |
 | `resqnet-visualizer/` | FastAPI simulation stream used by the dashboard's "Sim" mode. |
 | `scripts/`, `loadtest/` | IoT/Pi gateway, mesh gateway simulator, retention job, TS enum generator, load test, e2e runner. |
 | `docs/` | Architecture, privacy, capacity, deployment, mesh protocol + OpenAPI, research protocol, reports. |
@@ -88,7 +89,21 @@ CI runs all of these on every push (`.github/workflows/ci.yml`).
 [Privacy](docs/PRIVACY.md) · [Capacity](docs/capacity.md) · [Deployment](docs/DEPLOYMENT.md) ·
 [SOS Mesh protocol](docs/SOS_MESH.md) · [Mesh API](docs/openapi/mesh.yaml) ·
 [ML](ml/README.md) · [Research protocol](docs/research/EVALUATION_PROTOCOL.md) ·
-[Allocator benchmark](resqnet-module2/docs/BENCHMARK_RESULTS.md)
+[Allocator benchmark](resqnet-module2/docs/BENCHMARK_RESULTS.md) ·
+[Allocator v1 evaluation](resqnet-module2/docs/BENCHMARK_AND_EVALUATION_REPORT.md) ·
+[SOS mesh algorithm (ONE)](docs/SOS_MESH_ALGORITHM_SPEC.md)
+
+## Merged from
+
+This branch combines three lines of work (December 2026):
+- `FinalYear_Project` (b7172b6, 21e4d25): the rebuilt platform (auth and roles, ingestion, trust gate,
+  assignment lifecycle, migrations, tests, CI, `ml/`, `sim/mesh/`, `sos-mesh-app/`), imported in one commit
+  on top of `fyp`.
+- `benchmark-eval` (4c70f56, e2b275b, e128bde): normalised scoring, survival decay, road closures, the
+  pre-registered allocator evaluation, and the ONE simulator work.
+- `sos` (f3fbc6c): the BLE GATT Android app, now `sos-mesh-app/android-gatt/`.
+
+The original branches are tagged `pre-merge/fyp`, `pre-merge/benchmark-eval` and `pre-merge/sos`.
 
 ## License
 

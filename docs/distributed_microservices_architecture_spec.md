@@ -1,3 +1,10 @@
+> [!WARNING]
+> **Status: target architecture, not implemented in this branch.** The system as built is a single
+> Flask process on SQLite (WAL); see `docs/ARCHITECTURE.md` and `docs/capacity.md` for what runs today
+> and when to migrate. PostgreSQL/PostGIS, Kafka, Redis streams and Terraform described below do not
+> exist here (a partial PostgreSQL/Kinesis prototype lives on branch `cloud_version`). MARL refers to
+> `MARLController`, a fixed penalty heuristic, not a learned policy.
+
 # ResQNet Distributed Microservices Architecture Specification
 
 This document details the transition from the prototype ResQNet monolith into a resilient, event-driven microservices mesh designed for high-availability cloud deployment. It defines the exact services, data flows, and message broker topologies required to handle nation-scale crisis telemetry.

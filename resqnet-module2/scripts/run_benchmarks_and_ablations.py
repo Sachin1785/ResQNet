@@ -490,8 +490,15 @@ def perform_statistical_tests(df_base):
         p_holm.append(running_max)
     df_tests["p_holm"] = p_holm
     
+    Path("results").mkdir(parents=True, exist_ok=True)
+    df_tests.to_csv("results/wilcoxon_tests_holm.csv", index=False)
+    print("Statistical tests saved to results/wilcoxon_tests_holm.csv")
+    return df_tests
+
+    
 def perform_sensitivity_analysis(seeds_range, out_dir="results"):
-    print("\n=== POST-FREEZE SENSITIVITY ANALYSIS (λ ∈ {2%, 5%, 10%}/min) ===")
+    print("\n=== POST-FREEZE SENSITIVITY ANALYSIS (lambda in {2%, 5%, 10%}/min) ===")
+
     lambdas = {
         "lambda_2pct (0.0202)": 0.0202,
         "lambda_5pct_default (0.0513)": 0.0513,

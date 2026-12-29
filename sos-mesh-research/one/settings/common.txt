@@ -1,0 +1,99 @@
+## ResQNet SOS mesh v2: settings shared by every ONE run (docs/SOS_MESH_PROTOCOL_V2.md).
+## Load order used by run_batch.sh / run_batch.ps1:
+##   common.txt  scenarios/<scenario>.txt  [sweeps/<sweep>.txt]  protocols/<method>.txt  <per-run override>
+## Later files override earlier ones. ONE also loads sim/default_settings.txt (Helsinki demo) as defaults
+## when it exists in the working directory, so every key that matters is set explicitly here or in the
+## scenario files (including per-group keys that default_settings.txt sets for Group1..Group6).
+
+## ---------------------------------------------------------------- simulation
+Scenario.simulateConnections = true
+# 1 s ticks: one 1000-byte bundle per link per second (see interface below)
+Scenario.updateInterval = 1.0
+Scenario.endTime = 3600
+Scenario.name = resqnet_default
+MovementModel.warmup = 0
+# Seeds: run index i uses rngSeed[i mod length]; scenario/sweep files may override this array.
+MovementModel.rngSeed = [1; 2; 3; 4; 5; 6; 7; 8; 9; 10]
+Optimization.cellSizeMult = 5
+Optimization.randomizeUpdateOrder = true
+
+## ---------------------------------------------------------------- radio (BLE-like)
+## Bundle size 1000 bytes (Events1.size) / transmitSpeed 1000 bytes/s = 1 bundle per second per link.
+## A ONE connection carries one transfer at a time (both directions share it). With
+## GatewayAnycast.perLinkTransfers = true a node may use several links at once (as the Python simulator:
+## capacity per link, no interference); false = ONE's default of one transfer per node at a time.
+resqnetBle.type = SimpleBroadcastInterface
+resqnetBle.transmitSpeed = 1000
+resqnetBle.transmitRange = 60
+
+## ---------------------------------------------------------------- group defaults
+Group.nrofInterfaces = 1
+Group.interface1 = resqnetBle
+# Byte buffer is effectively unlimited; the store limit is GatewayAnycast.bufferCapacity (bundles).
+Group.bufferSize = 1000M
+# ONE's own message TTL (minutes) is effectively disabled; lifetime per priority is applied by the router.
+Group.msgTtl = 100000
+Group.speed = 0.5, 1.6
+Group.waitTime = 0, 0
+Group.router = ResQNetGossipRouter
+
+## ---------------------------------------------------------------- shared anycast rules (all protocols)
+## Spec section 2 constants and section 6 shared rules. Any key can be overridden per router class,
+## e.g. ResQNetGossipRouter.bufferCapacity = 100.
+GatewayAnycast.gatewayGroups = gw
+GatewayAnycast.ttlHops = 12, 6, 3
+GatewayAnycast.lifetime = 21600, 10800, 3600
+GatewayAnycast.copyBudgets = 32, 8, 4
+GatewayAnycast.baseForwardP = 1.0, 0.6, 0.3
+GatewayAnycast.densityKnee = 3
+GatewayAnycast.batteryRelayMin = 0.20
+GatewayAnycast.burstContactS = 30
+GatewayAnycast.gwPInit = 0.75
+GatewayAnycast.gwBeta = 0.25
+GatewayAnycast.gwGamma = 0.98
+GatewayAnycast.gwAgingUnitS = 30
+GatewayAnycast.focusDelta = 0.10
+GatewayAnycast.bufferCapacity = 200
+GatewayAnycast.ackCache = 2000
+# delivered ids carried by one ACK merge (most recent first), as the ACKS characteristic (spec 5)
+GatewayAnycast.ackExchange = 256
+GatewayAnycast.dutyPeriodS = 10
+GatewayAnycast.dutyCycleFraction = 0.3
+# energy (spec 7)
+GatewayAnycast.txCost = 1.0
+GatewayAnycast.rxCost = 0.4
+GatewayAnycast.awakeCost = 0.02
+GatewayAnycast.sleepCost = 0.002
+GatewayAnycast.batteryCapacity = 400
+GatewayAnycast.batteryInit = 0.2, 1.0
+GatewayAnycast.gatewaysUseBattery = false
+# shared switches (spec 6: all variants share ACK merge and wake schedule)
+GatewayAnycast.acks = true
+GatewayAnycast.dutyCycle = true
+GatewayAnycast.perLinkTransfers = true
+GatewayAnycast.priorityOrder = true
+
+## ---------------------------------------------------------------- traffic
+Events.nrof = 1
+Events1.class = ResQNetMessageGenerator
+Events1.nrofMessages = 60
+# integer creation times uniform in [0, 1800)
+Events1.time = 0, 1800
+Events1.priorityMix = 0.5, 0.3, 0.2
+Events1.size = 1000
+Events1.prefix = M
+
+## ---------------------------------------------------------------- reports
+Report.nrofReports = 2
+Report.warmup = 0
+Report.reportDir = reports/
+Report.Report1 = MessageStatsReport
+Report.Report2 = ResQNetReport
+
+## ---------------------------------------------------------------- experiment metadata (ResQNetReport)
+ResQNet.experiment = default
+ResQNet.method = unknown
+ResQNet.sweepParam = none
+ResQNet.sweepValue = default
+# Number of run indices for this experiment (read by the batch scripts, ignored by ONE).
+ResQNet.nrofRuns = 10

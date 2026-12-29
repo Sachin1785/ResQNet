@@ -10,10 +10,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * SosMeshRouter
- * 
- * Custom routing module for the ONE simulator that implements the 
- * exact GossipEngine logic from the Android application.
+ * SosMeshRouter: ORIGINAL v0 ROUTER (kept unchanged for reproducing the old run in reports/).
+ *
+ * Hop-bounded epidemic forwarding (!delivered && hop_count < ttl) towards ONE's single message
+ * destination. It does not implement docs/SOS_MESH_PROTOCOL_V2.md and is not used in the v2 comparison:
+ * see one/routing/ (ResQNetGossipRouter, AnycastFloodHopRouter = the v2 "flood_hop" variant) and README.md.
  */
 public class SosMeshRouter extends ActiveRouter {
     

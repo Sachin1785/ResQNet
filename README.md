@@ -68,6 +68,9 @@ bash scripts/run_e2e.sh                # PWA offline report e2e (Playwright)
 
 CI runs all of these on pushes to `main` and on pull requests (`.github/workflows/ci.yml`).
 
+The full setup, test, build and experiment runbook (both papers, ONE, Android, field trial) is
+[GUIDE.md](GUIDE.md).
+
 ## Key design decisions
 
 * **One ingestion path** (`backend/services/ingest.py`): web, SMS, mesh, voice and IoT reports share

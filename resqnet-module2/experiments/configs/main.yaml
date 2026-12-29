@@ -1,0 +1,22 @@
+experiment: main
+description: >
+  All methods on four instance sizes. 1000 test seeds split evenly (250 per size). resqnet_neural runs only
+  if weights/manifest.json validates the "road" domain; otherwise every task is logged as skipped.
+claim: >
+  C1 - ResQNet (multi-round slot/synergy matching) improves the fixed J, slot fill and critical coverage over
+  distance-only and one-to-one baselines, and its cost in response distance is quantified (Table: main comparison).
+seeds: 1000-1999
+seed_assignment: split
+sizes: [[20, 10], [50, 30], [100, 60], [150, 150]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - resqnet_mcfp
+  - resqnet_neural
+  - greedy_nearest
+  - hungarian_distance
+  - teacher_hungarian
+  - round_robin
+  - greedy_delta_j
+timeout_s: 900

@@ -1,0 +1,16 @@
+experiment: sensitivity_weights
+description: >
+  Dispatch score weights (W_DIST, W_ROLE, W_SEV) over the simplex with step 0.1 (66 points). The weights change
+  the score the methods optimise; the metrics always use the pre-registered weights (0.5, 0.3, 0.2).
+claim: C3 - how much J, distance and slot fill depend on the hand-set score weights.
+seeds: 1000-1099
+seed_assignment: all
+sizes: [[50, 30]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - teacher_hungarian
+sweep:
+  weight_simplex: {step: 0.1}
+timeout_s: 600

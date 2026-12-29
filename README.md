@@ -104,9 +104,9 @@ This branch combines three lines of work (December 2026):
   on top of `fyp`.
 - `benchmark-eval` (4c70f56, e2b275b, e128bde): normalised scoring, survival decay, road closures, the
   pre-registered allocator evaluation, and the ONE simulator work.
-- `sos` (f3fbc6c): the BLE GATT Android app. Its transport was ported into `sos-mesh-app/app`, which replaces it; the original stays on tag `pre-merge/sos`.
+- `sos` (f3fbc6c): the BLE GATT Android app. Its transport was ported into `sos-mesh-app/app`, which replaces it; the original stays on branch `sos`.
 
-The original branches are tagged `pre-merge/fyp`, `pre-merge/benchmark-eval` and `pre-merge/sos`.
+The original branches `fyp`, `benchmark-eval` and `sos` are unchanged on GitHub.
 
 ## License
 

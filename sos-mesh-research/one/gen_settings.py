@@ -110,7 +110,7 @@ def gen_sweeps(seeds):
         f"Group5.nrofHosts = {arr([t - 4 for t in totals], seeds)}",
     ])
     ranges = [30, 60, 100, 150]
-    write(os.path.join(d, "range.txt"), sweep_header("range", "range_m", ranges, seeds, "radio range in metres") + [
+    write(os.path.join(d, "range.txt"), sweep_header("range", "ble_range", ranges, seeds, "radio range in metres") + [
         f"resqnetBle.transmitRange = {arr(ranges, seeds)}",
     ])
     loads = [30, 60, 120, 240]

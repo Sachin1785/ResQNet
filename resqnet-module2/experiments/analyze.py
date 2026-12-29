@@ -44,6 +44,11 @@ TEST_METRICS = ["J", "E", "S", "G", "min_f", "slot_fill", "unserved_critical", "
 TABLE_METRICS = ["J", "E", "S", "G", "min_f", "slot_fill", "unserved_critical", "dist_mean", "time_mean", "runtime_ms"]
 GAP_TABLE_METRICS = ["opt_gap_pct", "opt_gap_syn_pct", "slot_objective", "J"]
 TEST_TABLE_METRICS = ["J", "slot_fill", "unserved_critical", "dist_mean"]
+# Confirmatory family: the metrics the paper makes claims on. Holm correction is applied within this family
+# only (per experiment); every other metric is tested too but reported as exploratory, with its own Holm
+# correction, so the confirmatory p-values are not diluted by redundant or descriptive metrics (runtime,
+# slot_objective next to opt_gap, ...). Fixed before any v2 test run.
+PRIMARY_METRICS = ["J", "slot_fill", "unserved_critical", "dist_mean", "opt_gap_pct"]
 METRIC_LABELS = {"J": "$J$", "E": "$E$", "S": "$S$", "G": "$G$", "min_f": r"$\min f$", "slot_fill": "Slot fill",
                  "unserved_critical": "Unserved crit.", "dist_mean": "Dist. (km)", "time_mean": "Time (min)",
                  "runtime_ms": "Runtime (ms)", "opt_gap_pct": "Gap (\\%)", "opt_gap_syn_pct": "Gap syn. (\\%)",
@@ -118,7 +123,11 @@ def run_tests(df: pd.DataFrame, reference: str = REFERENCE) -> pd.DataFrame:
     if not parts:
         return pd.DataFrame()
     tests = pd.concat(parts, ignore_index=True)
-    tests["p_holm"] = stats.holm(tests["p_raw"].tolist())  # Holm across the whole table, not per metric
+    # Holm within the confirmatory family (PRIMARY_METRICS) and, separately, within the exploratory rest.
+    tests["family"] = ["confirmatory" if m in PRIMARY_METRICS else "exploratory" for m in tests["metric"]]
+    tests["p_holm"] = float("nan")
+    for fam, idx in tests.groupby("family").groups.items():
+        tests.loc[idx, "p_holm"] = stats.holm(tests.loc[idx, "p_raw"].tolist())
     tests["significant"] = tests["p_holm"] < stats.DEFAULT_ALPHA
     return tests
 

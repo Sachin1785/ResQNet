@@ -132,7 +132,7 @@ documented at the top of `resqnet/eval/scenarios.py`.
 | `skipped.csv` | `..., method, kind, reason` for skipped (e.g. neural gate), timed-out and errored tasks |
 | `run_info.json` | git commit and dirty flag, full config and hash, Python/platform, package versions, start/end time and counts of every run (resumes append) |
 | `summary.csv` | mean, std, median, n, 95 % bootstrap CI per (size, sweep, method, metric) (`research/stats.py`) |
-| `tests.csv` | paired Wilcoxon by seed, `resqnet` vs every other method (ablation: vs every variant), per (size, sweep, metric); Holm over the whole table; rank-biserial r; win/tie/loss |
+| `tests.csv` | paired Wilcoxon by seed, `resqnet` vs every other method (ablation: vs every variant), per (size, sweep, metric); Holm applied separately to the confirmatory family (`PRIMARY_METRICS` in `analyze.py`: J, slot fill, unserved critical, mean distance, optimality gap) and to all other metrics (exploratory), shown in the `family` column; rank-biserial r; win/tie/loss |
 | `tables/*.tex` | booktabs summary and test tables per (size, sweep) group (not for the 66-point weight sweep) |
 | `figures/*.pdf` | see `plots.py` docstring: main bars, distance vs J, ablation deltas, lambda and weight sensitivity, closure curves, surge, scaling log-log, optimality gap distribution, neural vs teacher |
 | `sanity.json` | automatic checks below |

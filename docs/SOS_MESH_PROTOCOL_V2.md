@@ -257,3 +257,21 @@ with `event` in `created, contact_start, contact_end, hello, sent, received, rej
 uploaded, server_ack, ack_merged, battery`. `scripts/analyze_field_logs.py` (sim/mesh) turns a folder of
 these files into the section 7 metrics plus contact-duration, inter-contact-time, RSSI and throughput
 distributions that the simulators can use as parameters.
+
+## 10. Resolved details (normative; added after the first implementation)
+
+These settle points sections 4-6 left open. All implementations follow them.
+
+1. **Gateway rule first.** "Peer is a gateway" overrides every other rule. Even a LOW_BATTERY sender hands every bundle, not only its own, to a gateway. The same gateway rule applies to every protocol.
+2. **Focus comparison.** The hand-off test compares the peer's pre-contact gateway score with the sender's score after this contact's update (4.1), with tolerance 1e-9.
+3. **`priorities = false`** changes only TTL, lifetime, copy budget and base probability. The P0 density exemption, the P2 burst rule, transfer order and eviction order still use the real priority.
+4. **Switch scope.** Only `acks` and `duty_cycle` apply to every protocol. The other switches affect `resqnet` only. Baseline variants use a plain drop-oldest buffer, with no battery roles, burst rule, density factor or probability. `maxprop` keeps its own drop policy.
+5. **Hop TTL** applies to relay transfers in every variant. A gateway still receives regardless. `flood_hop` uses ttl 5.
+6. **A gateway's score** is 1.0. It ages down from 1.0 once the node stops being a gateway.
+7. **Copies on receipt** = `max(1, copies_given)`.
+8. **Re-planning within one contact** is allowed, for example when P2 becomes eligible at 30 s. A bundle already decided in that contact (sent, or its probability drawn) is not resent or redrawn.
+9. **Wire details (phones).**
+   - A payload that fits in one write is sent without the chunk header; its first byte is `{` or `[`. Larger payloads carry the 4-byte header, with `seq` counted from 0. Each write carries at most `min(MTU - 3, 512)` bytes.
+   - HELLO and ACKS reads are capped at 512 bytes, so implementations trim the delivered list and offer to fit.
+   - Bundle JSON uses `origin_device` (decoders also accept `origin_device_id`). `created_at` is seconds, with millisecond decimals. `role` is `NORMAL` or `LOW_BATTERY`.
+   - The advertisement `node_tag` is the first 3 bytes of SHA-256(node id).

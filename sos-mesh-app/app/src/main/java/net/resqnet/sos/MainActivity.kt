@@ -1,67 +1,85 @@
 package net.resqnet.sos
 
-import android.Manifest
-import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import com.google.android.gms.location.LocationServices
-import com.google.android.gms.location.Priority
+import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import net.resqnet.sos.ble.BlePermissions
+import net.resqnet.sos.service.MeshService
+import net.resqnet.sos.ui.ActivityActions
+import net.resqnet.sos.ui.MainViewModel
+import net.resqnet.sos.ui.MeshApp
+import net.resqnet.sos.ui.ResQNetTheme
 
-/** One-tap SOS. Works with no network: the SOS is stored and relayed over the BLE mesh. */
-class MainActivity : AppCompatActivity() {
-    private lateinit var status: TextView
+/**
+ * Single activity. Asks for the Bluetooth (and location) permissions, starts the relay service when
+ * they are granted, and hosts the Compose UI. Also opened by resqnet-sos://report from the web app.
+ */
+class MainActivity : ComponentActivity() {
+    private val vm: MainViewModel by viewModels()
+    private var permissionsMissing by mutableStateOf(false)
 
-    private val permissions = buildList {
-        add(Manifest.permission.ACCESS_FINE_LOCATION)
-        if (Build.VERSION.SDK_INT >= 31) {
-            add(Manifest.permission.BLUETOOTH_ADVERTISE)
-            add(Manifest.permission.BLUETOOTH_SCAN)
-            add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            add(Manifest.permission.POST_NOTIFICATIONS)
-            add(Manifest.permission.NEARBY_WIFI_DEVICES)
-        }
-    }.toTypedArray()
+    private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        refreshPermissions()
+        if (!permissionsMissing) startRelayIfEnabled()
+        else Toast.makeText(this, "Without Bluetooth permissions this phone cannot relay SOS messages.", Toast.LENGTH_LONG).show()
+    }
 
-    private val request = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.all { it }) ContextCompat.startForegroundService(this, Intent(this, MeshService::class.java))
-        else status.text = "Bluetooth and location permissions are needed to relay SOS messages."
+    private val enableBluetooth = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        startRelayIfEnabled(askBluetooth = false)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        status = TextView(this).apply { text = "Mesh relay starting…" }
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 96, 48, 48) }
-        layout.addView(status)
-        for ((label, type) in listOf("Medical SOS" to "medical", "Fire SOS" to "fire", "Trapped / rescue" to "rescue", "Other" to "other")) {
-            layout.addView(Button(this).apply { text = label; setOnClickListener { sendSos(type) } })
+        refreshPermissions()
+        val actions = ActivityActions(
+            requestPermissions = ::askPermissions,
+            enableBluetooth = ::requestBluetoothOn,
+            share = { intent -> startActivity(intent) },
+            missingPermissions = { permissionsMissing },
+        )
+        setContent {
+            ResQNetTheme { MeshApp(vm, actions) }
         }
-        setContentView(layout)
-        request.launch(permissions)
+        if (savedInstanceState == null) {
+            if (permissionsMissing) askPermissions() else startRelayIfEnabled()
+        }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun sendSos(type: String) {
-        LocationServices.getFusedLocationProviderClient(this)
-            .getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
-            .addOnSuccessListener { loc ->
-                if (loc == null) {
-                    status.text = "No GPS fix yet. Move to open sky and try again."
-                    return@addOnSuccessListener
-                }
-                startService(Intent(this, MeshService::class.java)
-                    .putExtra(MeshService.EXTRA_SOS_TYPE, type)
-                    .putExtra(MeshService.EXTRA_LAT, loc.latitude)
-                    .putExtra(MeshService.EXTRA_LNG, loc.longitude))
-                status.text = "SOS stored and being relayed. You'll see 'Delivered' when dispatch receives it."
-            }
+    override fun onResume() {
+        super.onResume()
+        refreshPermissions()
+        graph.connectivity.refresh()
+    }
+
+    private fun refreshPermissions() {
+        permissionsMissing = !BlePermissions.hasRequired(this)
+    }
+
+    private fun askPermissions() {
+        permissionRequest.launch(BlePermissions.requested().toTypedArray())
+    }
+
+    private fun requestBluetoothOn() {
+        try {
+            enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        } catch (e: SecurityException) {
+            askPermissions()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Turn Bluetooth on in the system settings.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startRelayIfEnabled(askBluetooth: Boolean = true) {
+        if (!graph.settings.current.relayEnabled || MeshService.running) return
+        if (askBluetooth && !BlePermissions.bluetoothOn(this)) requestBluetoothOn()
+        MeshService.start(this) // runs with Bluetooth off too and picks up when it is switched on
     }
 }

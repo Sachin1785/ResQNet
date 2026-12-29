@@ -1,0 +1,8 @@
+{
+  "name": "sensitivity_p0_awake",
+  "description": "Main scenario with the spec 4.7 'P0 carriers stay awake' rule off for every protocol. Shows how much of each protocol's energy cost comes from that shared rule (epidemic-style protocols spread P0 to many phones, which then stay awake).",
+  "seeds": 30,
+  "base": {"p0_keeps_awake": false},
+  "methods": "all",
+  "record_latencies": true
+}

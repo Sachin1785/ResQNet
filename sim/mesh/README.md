@@ -191,6 +191,7 @@ with a message.
 | `mobility` | `rwp`, `map` (Mumbai) | all 8 | 20 | 320 |
 | `congestion` | 600 messages in 15 min, 20-bundle store, mix 0.2/0.3/0.5 | all 8 + 6 `+prio` baselines | 30 | 420 |
 | `main_priority_baselines` | default, baselines priority-aware | all 8 | 30 | 240 |
+| `sensitivity_p0_awake` | default, 'P0 carriers stay awake' (spec 4.7) off for every protocol | all 8 | 30 | 240 |
 | `lifetime` | 12 h, 360 messages over the whole run | all 8 | 20 | 160 |
 | `crosscheck` | the ONE scenario below | epidemic, spray_wait, prophet, maxprop, direct, resqnet | 20 | 120 |
 | `legacy_oracle` | v1-like settings with and without the v1 oracle | 3 `-oracle` + epidemic, spray_wait, gossip_v1, resqnet | 30 | 210 |

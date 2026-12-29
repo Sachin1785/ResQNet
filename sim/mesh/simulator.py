@@ -89,6 +89,9 @@ class Config:
     ack_exchange_max: int = K.ACK_EXCHANGE_MAX  # 0 = whole delivered set
     duty_period_s: int = K.DUTY_PERIOD_S
     duty_cycle: float = K.DUTY_CYCLE
+    # spec 4.7: a node carrying a P0 stays awake. Sensitivity control only (experiment sensitivity_p0_awake):
+    # False lets P0 carriers sleep like idle nodes, to show how much of the energy gap comes from this rule.
+    p0_keeps_awake: bool = True
     flood_hop_ttl: int = K.FLOOD_HOP_TTL
     spray_wait_l: int = K.SPRAY_WAIT_L
     # ---- energy (spec section 7)
@@ -347,7 +350,7 @@ class Simulation:
     def awake(self, n, t):
         if not n.alive:
             return False
-        if not self.duty_on or n.is_gateway or n.p0_count > 0:   # p0_count: real priority
+        if not self.duty_on or n.is_gateway or (n.p0_count > 0 and self.cfg.p0_keeps_awake):   # real priority
             return True
         c = self.cfg
         on = max(1, int(math.floor(c.duty_period_s * c.duty_cycle * (0.5 + 0.5 * max(0.0, n.battery)))))

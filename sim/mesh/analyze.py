@@ -65,7 +65,7 @@ TEST_METRICS = ["delivery_ratio", "delivery_ratio_p0", "latency_rmean_s_p0", "la
                 "energy_mean_per_node", "lifetime_10_s"]
 TABLE_METRICS = ["delivery_ratio_p0", "delivery_ratio", "latency_rmean_s_p0", "latency_median_s_p0", "tx_per_delivered",
                  "energy_mean_per_node"]
-TABLE_EXPERIMENTS = ["main", "congestion", "crosscheck", "main_priority_baselines", "ablation", "ablation_congestion",
+TABLE_EXPERIMENTS = ["main", "congestion", "crosscheck", "main_priority_baselines", "sensitivity_p0_awake", "ablation", "ablation_congestion",
                      "legacy_oracle"]
 ABLATION_EXPERIMENTS = ("ablation", "ablation_congestion")
 SWEEP_METRICS = ["delivery_ratio_p0", "latency_rmean_s_p0", "tx_per_delivered", "energy_mean_per_node"]

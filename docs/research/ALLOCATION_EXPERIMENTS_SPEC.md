@@ -110,7 +110,7 @@ Seeds: tuning 0-199 (never reported), v1 test 200-249 (frozen), **v2 test 1000-1
 ## 7. Output format
 
 Every run appends rows to `results/paper-allocation/<experiment>/raw.csv` in long format:
-`experiment, config_hash, scenario_size, seed, method, metric, value`.
+`experiment, config_hash, scenario_size, sweep, seed, method, metric, value` (`sweep` is the sweep-point label, empty when the experiment has no sweep; rows are paired by seed within the same size and sweep).
 `experiments/analyze.py` reads raw CSVs and uses `/research/stats.py` to produce `summary.csv`
 (mean, std, 95 % bootstrap CI per method/metric), `tests.csv` (paired Wilcoxon vs the reference method,
 Holm-corrected, rank-biserial r, win/tie/loss), LaTeX tables in `tables/*.tex` and figures in `figures/*.pdf`.

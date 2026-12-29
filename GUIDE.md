@@ -1145,8 +1145,8 @@ These came out of the code reviews. Do not "fix" them. Report the numbers that l
 - `legacy_v1_neural` approximates v1; it is not an exact v1 reproduction. The frozen v1 numbers are only in
   `results/v1-preregistered/`.
 - `scaling` runtimes compare implementations (Python loops vs HiGHS), not algorithms.
-- In `sensitivity_weights`, the W_DIST = W_ROLE = 0 corner makes every pair score equal. Note how methods
-  behave there instead of excluding it.
+- In `sensitivity_weights`, the W_DIST = W_ROLE = 0 corner is degenerate: the pair score loses its distance
+  and role terms. Report how methods behave there; do not drop it.
 
 **Mesh paper**
 - Latency: use the censoring-aware metrics (6.1.6) as the headline latency.

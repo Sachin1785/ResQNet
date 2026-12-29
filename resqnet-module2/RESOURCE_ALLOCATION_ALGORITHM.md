@@ -6,6 +6,8 @@
 > [!NOTE]
 > **Document Status**: Production Architecture & Mathematical Specification  
 > **Target Subsystem**: ResQNet Module 2 (`resqnet-module2`), Production AI Daemon (`backend/ai_dispatch_worker.py`), Simulation Streaming Engine (`resqnet-visualizer/backend/app/engine_bridge.py`)
+>
+> **What runs today (solve_rounds v2)**: multi-round Hungarian matching with team slots and marginal synergy on the analytic score (5.2, 5.3) ✅; MCFP regional quota guidance, wired in but off by default and not enabled in production (5.4) 🧪; neural pair scorer implemented and gated but not enabled (5.5) 🧪. The "MARL" layer is a fixed multiplicative rule, not learning. Sections 3-4 describe the wider design; where they disagree with 5.3-5.5, sections 5.3-5.5 describe the code.
 
 ---
 
@@ -258,7 +260,7 @@ Subject to:
 2. Demand Constraints: $\sum_{i=1}^n x_{ij} = d_j \quad \forall j$ (Exact units required at region $j$)
 3. Non-negativity: $x_{ij} \ge 0 \quad \forall i, j$
 
-*Solver Implementation*: Implemented via `scipy.optimize.linprog(method='highs')` with flattened coefficient vectors and equality/inequality constraint matrices.
+*Solver Implementation* ✅ (`HighLevelPlanner.solve_mcfp`): `scipy.optimize.linprog(method='highs')` on a balanced transportation problem. A dummy region absorbs the imbalance: dummy supply covers unmet demand at cost 99999, dummy demand absorbs surplus at cost 0, and all constraints are equalities. The returned $n \times n$ flow matrix (dummy row and column dropped) feeds the quota guidance of 5.4.
 
 ---
 
@@ -293,6 +295,72 @@ $$\mathcal{C}_{uj} = -P_{uj}$$
 $$\min \sum_{u} \sum_{j} \mathcal{C}_{uj} y_{uj} \quad \text{s.t.} \quad \sum_j y_{uj} \le 1, \; \sum_u y_{uj} \le 1, \; y_{uj} \in \{0, 1\}$$
 
 *Solver Implementation*: Solved in $O(V^3)$ polynomial time using Kuhn-Munkres (Hungarian algorithm) via `scipy.optimize.linear_sum_assignment(cost_matrix)`.
+
+This single one-to-one assignment is the building block; the dispatcher repeats it over rounds with team slots (5.3).
+
+---
+
+### 5.3 Multi-Round Dispatch: `solve_rounds` v2 ✅ (as implemented in `resqnet/core/dispatch_rounds.py`)
+
+What the backend worker, the visualizer and the experiments actually run is not the single Hungarian of 5.2 but a **multi-round** version with team slots. Interface (normative copy: `docs/research/ALLOCATION_EXPERIMENTS_SPEC.md` section 2):
+
+```python
+solve_rounds(incidents, personnel, score_fn, max_rounds=MAX_ROUNDS,          # MAX_ROUNDS = 3 (env RESQNET_MAX_ROUNDS)
+             neural_scorer=None, gcn_embeddings=None,
+             strategic_controller=None, mcfp_flows=None,                      # strategic_controller: ignored, kept for old callers
+             pair_dist_km=None, neural_blend=0.3,
+             *, use_slots=True, use_synergy=True, mcfp_guidance=False,
+             personnel_regions=None, incident_regions=None,
+             refresh_neural_each_round=True)
+# -> [{"round", "personnel", "incident", "score", "marginal_synergy", "neural_term"}, ...]
+```
+
+**Team slots.** Each incident has a target team `target_team(type, severity)` (`core/slots.py`, agency 0 = police, 1 = fire, 2 = medical), minus the agencies already assigned. With `use_slots=False` every incident instead has one generic slot any agency can fill (one-to-one matching).
+
+**One round** $r = 1 \dots R$, over the free units $\mathcal{U}_r$ and the incidents with an open slot $\mathcal{I}_r$:
+1. $S_{uj} = \texttt{score\_fn}(u, j, \text{present}_j)$ (in production the analytic score $P_{uj}$ of 5.2).
+2. Normaliser $m_r = \max(1, \max_{u,j} S_{uj})$, computed **once per round from this unmodified matrix**.
+3. Neural blend (only if a validated scorer and GCN embeddings are given): $S_{uj} \leftarrow (1-b)\,S_{uj} + b\,m_r\,N_{uj}$ with $b = 0.3$ and $N_{uj} \in [0,1]$ the scorer's preference. With `refresh_neural_each_round=True`, $N$ is recomputed every round for the remaining units and open incidents, with the current open slots and agencies present.
+4. Slot feasibility: if the unit's agency has no open slot at $j$, $S_{uj} \leftarrow 0$ (never committed). Otherwise $S_{uj} \leftarrow S_{uj} \cdot \mu_{uj}$, with the marginal synergy $\mu_{uj} = S(|\text{present}_j \cup \{c_u\}|) / S(|\text{present}_j|)$ (tiers 1.00 / 1.00 / 1.10 / 1.15, `core/synergy.py`); `use_synergy=False` fixes $\mu = 1$.
+5. Optional MCFP guidance (5.4).
+6. One Hungarian assignment on $\max(S, 0)$; pairs with $S_{uj} > 0$ are committed, slots and agencies present are updated. Each incident gains at most one unit per round; each unit is used at most once per call. The loop stops early when a round commits nothing.
+
+**Invariants** (tested in `tests/test_dispatch_invariants.py`): no unit assigned twice; with slots, per-incident agency counts never exceed the open target team; without slots, at most one unit per incident; same inputs give the same output.
+
+**Changes from v1** (visible to callers):
+
+| v1 behaviour | v2 behaviour | Why |
+|---|---|---|
+| The blend normaliser `max_s` was recomputed inside the pair loop from the partly blended matrix, so it depended on loop order. | Computed once per round from the unmodified score matrix. | Bug. |
+| Neural preferences computed once, before round 1, for all units and incidents. | Recomputed each round for remaining units and current slots (`refresh_neural_each_round=True`; `False` restores the old behaviour). | Bug: round 2+ used stale features. |
+| A unit whose agency had no open slot kept 25 % of its score (`SLOT_MISMATCH_FACTOR = 0.25`) and could be committed, over-filling teams. | Infeasible (`SLOT_MISMATCH_FACTOR = 0.0`) when `use_slots=True`. | Bug: teams exceeded their target; contradicts the slot-capacity objective of the exact MIP baseline. |
+| Hungarian on $S$; a negative (excluded) pair could be forced into the matching and displace a feasible one. | Hungarian on $\max(S, 0)$. | Bug. |
+| Incident type `disaster` (canonical feature type) had no role affinity (every role 0.5) and got the `other` team table. | `canonical_affinity_key(type)` (`core/scoring.py`) maps `disaster` and `natural_disaster` (and backend aliases) to one key, used by scoring, slots, teacher, featurizer and `train.py`. | Bug. Re-running the frozen v1 evaluation at this commit therefore gives different numbers for disaster incidents than `results/v1-preregistered/`. |
+| Neural scores looked up with `personnel.index(p)`, wrong for duplicate-equal dicts. | Index bookkeeping. | Bug. |
+
+Comparative results for v2: pending (see GUIDE.md).
+
+### 5.4 MCFP Regional Guidance 🧪 (implemented in `resqnet/middle_loop/guidance.py` and wired into `solve_rounds`; off by default, not enabled by the backend worker)
+
+The High-Level Planner (5.1) returns flows $f_{ab}$ (units of region $a$ sent to region $b$). With `mcfp_guidance=True`, `solve_rounds` turns them into quotas $q_{ab} = \lfloor f_{ab} + 0.5 \rfloor$ and keeps a count $n_{ab}$ of units of region $a$ already committed to incidents of region $b$ in earlier rounds of the same call. In each round, after slots and synergy, the score of a pair (unit in region $a$, incident in region $b$) is multiplied by
+
+$$g_{ab} = \begin{cases}
+1 + \beta & n_{ab} < q_{ab} \\
+1 / (1 + \pi) & n_{ab} \ge q_{ab} > 0 \;\text{(quota used up)}, \text{ or } q_{ab} = 0,\ a \ne b \\
+1 & q_{aa} = 0 \text{ (same region, no quota), or a region is unknown}
+\end{cases}$$
+
+with $\beta$ = `QUOTA_BONUS` = 0.2 and $\pi$ = `STRATEGIC_PENALTY` = 2.0. Quotas are checked at the start of each round. `personnel_regions` and `incident_regions` (region ids aligned with the input lists; negative = unknown) and `mcfp_flows` are required: `solve_rounds` raises `ValueError` if any is missing or inconsistent. Tested in `tests/test_mcfp_guidance.py`.
+
+> [!IMPORTANT]
+> **This is a fixed rule, not learning.** Older code and documents call this layer "MARL" (`MARLController`). Nothing in it is multi-agent reinforcement learning and nothing is learned online or offline. `MARLController.apply_strategic_guidance` survives only as a deprecated wrapper over `guidance.apply_quota_guidance` (it changed from the old additive `-2.0` / `+0.2·f` adjustment to the multiplicative rule above). The backend worker computes MCFP flows every 60 s and passes them, but does not set `mcfp_guidance=True`, so in production the guidance is computed and not applied, exactly as before v2.
+
+Effect of guidance on dispatch quality: pending (see GUIDE.md).
+
+### 5.5 Neural Pair Scorer 🧪 (implemented and gated; not enabled)
+
+`train.py` trains the EvolveGCN + pairwise transformer scorer by imitation of the `solve_rounds` v2 teacher on road distances (`resqnet/training/teacher.py`), validates on the tuning seeds 0-199, and writes `manifest.json` from the metrics computed in that run. The loader (`NeuralScorer.try_load`) only enables the scorer for a domain whose validation regret beat the analytic baseline. The checkpoint in `weights/` at the time of writing failed its gate (`validated: false`), so no production dispatch uses it. Details: `docs/NEURAL_SCORER.md`. Results of retraining with v2: pending (see GUIDE.md).
+
 
 ---
 
@@ -407,6 +475,9 @@ The visualizer connects to a high-performance **FastAPI WebSocket** streaming ti
 | **Road Snapping** | ❌ Euclidean straight lines | ❌ Euclidean | ⚠️ Static distance table | ✅ **OSMnx / OSRM physical street grid** |
 | **Explainability** | ❌ None | ❌ None | ❌ Blackbox dual variables | ✅ **Natural language reasoning logs** |
 
+> [!NOTE]
+> The ResQNet column describes the design. In the code as of solve_rounds v2, the EvolveGCN row is 🧪 (implemented and gated, not enabled; 5.5), and no latency or quality figure in this table has been measured against these baselines yet. Measured comparisons: pending (see GUIDE.md).
+
 ---
 
 ## 10. Summary of Key Files & Symbols
@@ -416,6 +487,9 @@ The visualizer connects to a high-performance **FastAPI WebSocket** streaming ti
 - **`resqnet/models/evolve_gcn.py`**: [`EvolvingGCNConv`](./resqnet/models/evolve_gcn.py#L5-L35)
 - **`resqnet/models/transformer_actor.py`**: [`TransformerActor`](./resqnet/models/transformer_actor.py#L5-L37)
 - **`resqnet/models/mlp_critic.py`**: [`MLPCritic`](./resqnet/models/mlp_critic.py#L4-L23)
+- **`resqnet/core/dispatch_rounds.py`**: [`solve_rounds`](./resqnet/core/dispatch_rounds.py) (v2, 5.3)
+- **`resqnet/core/scoring.py`**: [`canonical_affinity_key`, `analytic_pair_score`](./resqnet/core/scoring.py)
+- **`resqnet/middle_loop/guidance.py`**: [`QuotaGuidance`, `apply_quota_guidance`](./resqnet/middle_loop/guidance.py) (5.4)
 - **`resqnet/middle_loop/hlp_agent.py`**: [`HighLevelPlanner.solve_mcfp`](./resqnet/middle_loop/hlp_agent.py#L4-L35)
 - **`resqnet/middle_loop/llp_agent.py`**: [`LowLevelPlanner.solve_mwm`](./resqnet/middle_loop/llp_agent.py#L4-L22)
 - **`resqnet/evaluation/reasoning.py`**: [`DispatchExplainer`](./resqnet/evaluation/reasoning.py#L1-L11)

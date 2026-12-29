@@ -21,17 +21,19 @@ from resqnet.core.features import (
     INCIDENT_TYPES,
     NEED_NORM,
 )
-from resqnet.core.scoring import ROLE_TOP, role_affinity_score
+from resqnet.core.scoring import ROLE_TOP, canonical_affinity_key, role_affinity_score
 
 K_NEIGHBOURS = 5
 AGENCY_ROLE = {0: "Police Officer", 1: "Fire Fighter", 2: "Paramedic"}
 
 
 def canon_type(t):
-    t = (t or "other").lower()
-    if t == "disaster":
-        return "disaster"
-    return DB_TYPE_TO_CANON.get(t, "other")
+    """Canonical feature type (core.features.INCIDENT_TYPES) for any type spelling.
+
+    Goes through core.scoring.canonical_affinity_key, so "disaster", "natural_disaster" and the
+    backend aliases ("flood", "earthquake", ...) all get the "disaster" one-hot.
+    """
+    return DB_TYPE_TO_CANON.get(canonical_affinity_key(t), "other")
 
 
 def incident_attr(incident, open_slots_for_inc):
@@ -83,8 +85,7 @@ def pair_features(units, incidents, dist_km, open_slots, present):
             d = float(dist_km[ui, ii])
             pf[ui, ii, 0] = 1.0 / (1.0 + d)
             pf[ui, ii, 1] = min(d / DIST_NORM_KM, 1.0)
-            itype = inc.get("type", "other")
-            pf[ui, ii, 2] = role_affinity_score(role, "natural_disaster" if itype == "disaster" else itype) / ROLE_TOP
+            pf[ui, ii, 2] = role_affinity_score(role, canonical_affinity_key(inc.get("type", "other"))) / ROLE_TOP
             pf[ui, ii, 3] = min(open_slots[inc["id"]].get(a, 0) / NEED_NORM, 1.0)
             pf[ui, ii, 4] = DB_SEVERITY_NORM.get(str(inc.get("severity", "medium")).lower(), 0.5)
             pf[ui, ii, 5 + a] = 1.0

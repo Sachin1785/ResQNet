@@ -22,9 +22,48 @@ ROLE_AFFINITY = {
     "other": ["Police Officer", "Paramedic", "Fire Fighter"],
 }
 
+# Every spelling of an incident type the system produces -> the key used by ROLE_AFFINITY and
+# core/slots.AGENCY_REQUIREMENTS. The canonical feature type is "disaster" (core/features.INCIDENT_TYPES)
+# while the DB / affinity / slot key is "natural_disaster"; before this table existed, "disaster"
+# silently fell through to "no affinity" (every role 0.5) and to the "other" slot table.
+# The backend aliases mirror backend/dispatch/slots.CANONICAL_TYPE; the simulator names mirror
+# core/features.SIM_TYPE_TO_AFFINITY_KEY.
+AFFINITY_KEY_ALIASES = {
+    "fire": "fire",
+    "hazmat": "fire",
+    "medical": "medical",
+    "accident": "accident",
+    "car crash": "accident",
+    "natural_disaster": "natural_disaster",
+    "natural disaster": "natural_disaster",
+    "disaster": "natural_disaster",
+    "earthquake": "natural_disaster",
+    "flood": "natural_disaster",
+    "collapse": "natural_disaster",
+    "rescue": "natural_disaster",
+    "other": "other",
+    "security": "other",
+    "general": "other",
+}
+
+
+def canonical_affinity_key(incident_type) -> str:
+    """Map any incident type spelling to its ROLE_AFFINITY / AGENCY_REQUIREMENTS key.
+
+    "disaster" (canonical feature type) and "natural_disaster" (DB key) both give
+    "natural_disaster". Unknown or missing types give "other", the same table target_team has
+    always fallen back to.
+    """
+    t = str(incident_type or "other").strip().lower()
+    return AFFINITY_KEY_ALIASES.get(t, "other")
+
+
 def role_affinity_score(role: str, incident_type: str) -> float:
-    """Calculates the affinity score of a role to an incident type in [0.5, 2.0]."""
-    affinity_list = ROLE_AFFINITY.get(incident_type, [])
+    """Calculates the affinity score of a role to an incident type in [0.5, 2.0].
+
+    The type goes through canonical_affinity_key, so "disaster" and "natural_disaster" agree.
+    """
+    affinity_list = ROLE_AFFINITY.get(canonical_affinity_key(incident_type), [])
     if role in affinity_list:
         rank = affinity_list.index(role)
         return ROLE_TOP - (rank * ROLE_RANK_DECAY)

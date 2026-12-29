@@ -1,0 +1,17 @@
+{
+  "name": "n_nodes",
+  "description": "Density: number of phones (gateways included) in 2 km x 2 km.",
+  "seeds": 20,
+  "base": {},
+  "methods": "all",
+  "sweep": {
+    "param": "n_nodes",
+    "values": [
+      60,
+      120,
+      240,
+      360,
+      480
+    ]
+  }
+}

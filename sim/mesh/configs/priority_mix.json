@@ -1,0 +1,20 @@
+{
+  "name": "priority_mix",
+  "description": "Share of P0 messages (rest split 60/40 between P1 and P2) at 240 messages and a 50-bundle store.",
+  "seeds": 20,
+  "base": {
+    "n_messages": 240,
+    "buffer_capacity": 50
+  },
+  "methods": "all",
+  "sweep": {
+    "param": "p0_fraction",
+    "values": [
+      0.1,
+      0.25,
+      0.5,
+      0.75,
+      0.9
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "battery",
+  "description": "Initial battery U(0.2, 1.0) times this factor; 2 h, 120 messages over the first hour.",
+  "seeds": 20,
+  "base": {
+    "duration": 7200,
+    "n_messages": 120
+  },
+  "methods": "all",
+  "sweep": {
+    "param": "battery_scale",
+    "values": [
+      0.25,
+      0.5,
+      0.75,
+      1.0
+    ]
+  }
+}

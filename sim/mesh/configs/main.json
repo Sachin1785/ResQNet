@@ -1,0 +1,8 @@
+{
+  "name": "main",
+  "description": "All protocols, default scenario (120 phones, 2 km x 2 km, 60 m, 4 gateways, 1 h).",
+  "seeds": 30,
+  "base": {},
+  "methods": "all",
+  "record_latencies": true
+}

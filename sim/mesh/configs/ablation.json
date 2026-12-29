@@ -1,0 +1,82 @@
+{
+  "name": "ablation",
+  "description": "resqnet with each section 6.1 switch off, default scenario.",
+  "seeds": 30,
+  "base": {},
+  "methods": [
+    "resqnet",
+    {
+      "name": "resqnet-no_priorities",
+      "protocol": "resqnet",
+      "config": {
+        "switches": {
+          "priorities": false
+        }
+      }
+    },
+    {
+      "name": "resqnet-no_copy_budget",
+      "protocol": "resqnet",
+      "config": {
+        "switches": {
+          "copy_budget": false
+        }
+      }
+    },
+    {
+      "name": "resqnet-no_gateway_score",
+      "protocol": "resqnet",
+      "config": {
+        "switches": {
+          "gateway_score": false
+        }
+      }
+    },
+    {
+      "name": "resqnet-no_priority_buffer",
+      "protocol": "resqnet",
+      "config": {
+        "switches": {
+          "priority_buffer": false
+        }
+      }
+    },
+    {
+      "name": "resqnet-no_battery_roles",
+      "protocol": "resqnet",
+      "config": {
+        "switches": {
+          "battery_roles": false
+        }
+      }
+    },
+    {
+      "name": "resqnet-no_adaptive_density",
+      "protocol": "resqnet",
+      "config": {
+        "switches": {
+          "adaptive_density": false
+        }
+      }
+    },
+    {
+      "name": "resqnet-no_duty_cycle",
+      "protocol": "resqnet",
+      "config": {
+        "switches": {
+          "duty_cycle": false
+        }
+      }
+    },
+    {
+      "name": "resqnet-no_acks",
+      "protocol": "resqnet",
+      "config": {
+        "switches": {
+          "acks": false
+        }
+      }
+    }
+  ],
+  "record_latencies": true
+}

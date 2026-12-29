@@ -1,0 +1,19 @@
+{
+  "name": "buffer_capacity",
+  "description": "Store size (bundles) at 240 messages.",
+  "seeds": 20,
+  "base": {
+    "n_messages": 240
+  },
+  "methods": "all",
+  "sweep": {
+    "param": "buffer_capacity",
+    "values": [
+      10,
+      20,
+      50,
+      100,
+      200
+    ]
+  }
+}

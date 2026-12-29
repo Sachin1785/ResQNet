@@ -321,3 +321,12 @@ resends or redraws. Remaining simulator-specific choices:
 14. **Battery**: initial level `U(0.2, 1.0) * battery_scale` (`battery_scale` = 1 is the spec); roles are
     re-evaluated once per second.
 15. **`priority_aware_baselines`** is an extra, non-spec option (off by default) for a fairness check.
+
+### Latency metrics
+
+`latency_median_s*` and `latency_p90_s*` cover delivered bundles only, so a protocol that delivers fewer, easier bundles can look faster. Protocol comparisons (tests, tables, sweeps) therefore use two censoring-aware metrics computed over all created bundles:
+
+- `latency_rmean_s*`: restricted mean, where an undelivered bundle counts as its remaining run time.
+- `latency_t50_s*`: time after creation by which half of the created bundles were delivered. If fewer than half were delivered, it is set to the run length with `latency_t50_censored* = 1`.
+
+The ONE parser computes them the same way.

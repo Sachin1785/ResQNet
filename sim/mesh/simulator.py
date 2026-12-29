@@ -725,6 +725,14 @@ class Simulation:
                 out[f"delivery_ratio_{s}"] = len(lat[p]) / created[p]
             _lat_stats(out, sorted(lat[p]), "_" + s)
         _lat_stats(out, all_lat, "")
+        # Censoring-aware latency over ALL created bundles (undelivered ones count as censored at the run end),
+        # so a protocol cannot look faster by delivering fewer, easier bundles. Use these for comparisons.
+        cens = {p: [] for p in K.PRIORITIES}
+        for mid, (pr, c_t, _o) in self.messages.items():
+            cens[pr].append((c_t, first[mid][0] - c_t if mid in first else None))
+        _censored_lat_stats(out, [x for p in K.PRIORITIES for x in cens[p]], "", cfg.duration)
+        for p in K.PRIORITIES:
+            _censored_lat_stats(out, cens[p], "_" + p.lower(), cfg.duration)
         if all_hops:
             out["hops_mean"] = sum(all_hops) / len(all_hops)
         if hops["P0"]:
@@ -781,6 +789,28 @@ def _quantile(sorted_vals, q):
     lo = int(math.floor(pos))
     hi = min(lo + 1, len(sorted_vals) - 1)
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
+
+
+def _censored_lat_stats(out, items, suffix, duration):
+    """items: (created_t, latency or None) for every created bundle of a class.
+
+    latency_rmean_s : restricted mean latency; an undelivered bundle contributes its remaining run time
+                      (duration - created_t), i.e. it is censored at the end of the run.
+    latency_t50_s   : time after creation by which half of the CREATED bundles were delivered; if fewer than
+                      half were delivered it is set to the longest possible horizon and latency_t50_censored = 1.
+    """
+    if not items:
+        return
+    vals = [lat if lat is not None else max(0.0, duration - c_t) for c_t, lat in items]
+    out[f"latency_rmean_s{suffix}"] = sum(vals) / len(vals)
+    lats = sorted(lat for _c, lat in items if lat is not None)
+    need = max(1, math.ceil(0.5 * len(items)))
+    if len(lats) >= need:
+        out[f"latency_t50_s{suffix}"] = lats[need - 1]
+        out[f"latency_t50_censored{suffix}"] = 0
+    else:
+        out[f"latency_t50_s{suffix}"] = float(duration)
+        out[f"latency_t50_censored{suffix}"] = 1
 
 
 def _lat_stats(out, sorted_lat, suffix):

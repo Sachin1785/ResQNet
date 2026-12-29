@@ -379,3 +379,16 @@ def test_legacy_v1_simulator_still_runs():
     r1 = V1Simulation("gossip", V1Config(seed=1, **small)).run()
     r2 = V1Simulation("gossip", V1Config(seed=1, **small)).run()
     assert r1 == r2 and r1["protocol"] == "gossip"
+
+
+def test_censored_latency_counts_undelivered_bundles():
+    from sim.mesh.simulator import _censored_lat_stats
+    out = {}
+    # 4 created at t=0, run lasts 100 s; two delivered after 10 s and 30 s, two never delivered
+    _censored_lat_stats(out, [(0, 10.0), (0, 30.0), (0, None), (0, None)], "_p0", 100)
+    assert out["latency_rmean_s_p0"] == (10 + 30 + 100 + 100) / 4
+    assert out["latency_t50_s_p0"] == 30.0 and out["latency_t50_censored_p0"] == 0
+    out = {}
+    _censored_lat_stats(out, [(50, 5.0), (0, None), (0, None)], "", 100)
+    assert out["latency_t50_s"] == 100.0 and out["latency_t50_censored"] == 1
+    assert out["latency_rmean_s"] == (5 + 100 + 100) / 3

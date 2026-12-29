@@ -132,6 +132,20 @@ def compute_metrics(rep: dict) -> dict:
         if created:
             m[f"delivery_ratio{suffix}"] = len(deliv) / created
         lat = [float(r["delivered_time"]) - float(r["created"]) for r in deliv]
+        # censoring-aware latency over all created bundles (same definition as sim/mesh/simulator.py)
+        if created:
+            items = [(float(r["created"]), (float(r["delivered_time"]) - float(r["created"]))
+                      if r.get("delivered_time") not in (None, "") else None) for r in prefix_rows]
+            vals = [l if l is not None else max(0.0, end_time - c) for c, l in items]
+            m[f"latency_rmean_s{suffix}"] = sum(vals) / len(vals)
+            dl = sorted(l for _c, l in items if l is not None)
+            need = max(1, math.ceil(0.5 * created))
+            if len(dl) >= need:
+                m[f"latency_t50_s{suffix}"] = dl[need - 1]
+                m[f"latency_t50_censored{suffix}"] = 0
+            else:
+                m[f"latency_t50_s{suffix}"] = end_time
+                m[f"latency_t50_censored{suffix}"] = 1
         if lat:
             m[f"latency_median_s{suffix}"] = percentile(lat, 50)
             m[f"latency_p90_s{suffix}"] = percentile(lat, 90)

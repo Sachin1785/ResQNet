@@ -56,17 +56,19 @@ LABELS = {"resqnet": "ResQNet", "epidemic": "Epidemic", "flood_hop": "Flood (TTL
           "prophet": "PRoPHET", "maxprop": "MaxProp", "direct": "Direct", "gossip_v1": "Gossip v1"}
 METRIC_LABELS = {"delivery_ratio": "Delivery ratio", "delivery_ratio_p0": "P0 delivery ratio",
                  "delivery_ratio_p1": "P1 delivery ratio", "delivery_ratio_p2": "P2 delivery ratio",
-                 "latency_median_s_p0": "P0 median latency (s)", "tx_per_delivered": "Tx per delivered bundle",
+                 "latency_median_s_p0": "P0 median latency, delivered only (s)",
+                 "latency_rmean_s_p0": "P0 restricted mean latency (s)", "latency_t50_s_p0": "P0 time to 50% delivered (s)", "tx_per_delivered": "Tx per delivered bundle",
                  "tx_per_delivered_p0": "Tx per delivered P0", "energy_mean_per_node": "Energy per node (units)",
                  "lifetime_10_s": "Time to 10% dead (s)", "lifetime_50_s": "Time to 50% dead (s)",
                  "dead_fraction_end": "Dead fraction at end"}
-TEST_METRICS = ["delivery_ratio", "delivery_ratio_p0", "latency_median_s_p0", "tx_per_delivered",
+TEST_METRICS = ["delivery_ratio", "delivery_ratio_p0", "latency_rmean_s_p0", "latency_t50_s_p0", "tx_per_delivered",
                 "energy_mean_per_node", "lifetime_10_s"]
-TABLE_METRICS = ["delivery_ratio_p0", "delivery_ratio", "latency_median_s_p0", "tx_per_delivered", "energy_mean_per_node"]
+TABLE_METRICS = ["delivery_ratio_p0", "delivery_ratio", "latency_rmean_s_p0", "latency_median_s_p0", "tx_per_delivered",
+                 "energy_mean_per_node"]
 TABLE_EXPERIMENTS = ["main", "congestion", "crosscheck", "main_priority_baselines", "ablation", "ablation_congestion",
                      "legacy_oracle"]
 ABLATION_EXPERIMENTS = ("ablation", "ablation_congestion")
-SWEEP_METRICS = ["delivery_ratio_p0", "latency_median_s_p0", "tx_per_delivered", "energy_mean_per_node"]
+SWEEP_METRICS = ["delivery_ratio_p0", "latency_rmean_s_p0", "tx_per_delivered", "energy_mean_per_node"]
 ABLATION_METRICS = SWEEP_METRICS
 HIGHER_IS_BETTER_EXACT = {"lifetime_10_s", "lifetime_50_s", "battery_mean_end"}
 

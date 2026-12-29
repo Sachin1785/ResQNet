@@ -43,6 +43,8 @@ template in section 8.
    - pre-registered configs (`resqnet-module2/configs/preregistered_evaluation_protocol.json`,
      `resqnet-module2/experiments/configs/*.yaml`, `sim/mesh/configs/*.json`, `sos-mesh-research/one/settings/`
      except the Mumbai `worldSize` step in 6.2.5);
+   - the crosscheck equivalence margins (`crosscheck_compare.py --abs-margin 0.05 --rel-margin 0.10`, the
+     defaults), and in particular not after seeing results;
    - the logic of any baseline;
    - anything that would make results look better: hyperparameters to pass the neural gate, timeouts to
      drop slow tasks, removing failing seeds, and so on.
@@ -597,6 +599,8 @@ All commands from `$REPO`. Outputs go to `results/paper-mesh/python/<experiment>
 ```bash
 uv run --no-project --with pytest python -m pytest -q sim/mesh/test_simulator.py
 ```
+The suite includes `test_censored_latency_counts_undelivered_bundles`, which checks the censoring-aware latency
+metrics (6.1.6).
 
 **6.1.2 Smoke**
 ```bash
@@ -628,7 +632,11 @@ commit the map unless asked. Without the map, the `mobility` experiment is skipp
 python -m sim.mesh.run_experiments --experiment main --workers 8     # time this one first
 python -m sim.mesh.run_experiments --all                             # every experiment except smoke
 ```
-`--all` includes `crosscheck` (needed for 6.2.4) and `legacy_oracle`. Runs are resumable: each run writes
+`--all` includes `crosscheck` (needed for 6.2.4), `legacy_oracle` and `sensitivity_p0_awake`. That last
+one (`configs/sensitivity_p0_awake.json`) is the default scenario with the spec 4.7 "P0 carriers stay awake"
+rule off for every protocol (`p0_keeps_awake: false`): all 8 methods, 30 seeds, 240 runs. If you run
+experiments one at a time, add it explicitly:
+`python -m sim.mesh.run_experiments --experiment sensitivity_p0_awake`. Runs are resumable: each run writes
 `runs/<method>__<config_hash>__s<seed>.json`, and rerunning skips existing shards. `--force` redoes them.
 `--workers` defaults to CPU count - 1. Do not use `--seeds` for reported runs.
 
@@ -644,7 +652,21 @@ uv run --project research python sim/mesh/analyze.py
 Writes `results/paper-mesh/analysis/summary_*.csv`, `tests_*.csv`, `tables/*.tex`, `figures/*.pdf`,
 `README_generated.md`.
 
+Latency metrics (`sim/mesh/README.md`, "Latency metrics"): `latency_median_s*` and `latency_p90_s*` cover
+delivered bundles only. Protocol comparisons therefore use two censoring-aware metrics computed over **all
+created** bundles (`_censored_lat_stats` in `simulator.py`):
+- `latency_rmean_s[_p0|_p1|_p2]`: restricted mean; an undelivered bundle counts as its remaining run time.
+- `latency_t50_s[_p0|_p1|_p2]`: time after creation by which half of the created bundles were delivered. If
+  fewer than half were delivered, it is the run length and `latency_t50_censored[_pk]` = 1.
+`analyze.py` tests on `latency_rmean_s_p0` and `latency_t50_s_p0`; sweep and ablation plots use
+`latency_rmean_s_p0`; tables show `latency_rmean_s_p0` next to the delivered-only `latency_median_s_p0`.
+Report the censoring-aware metrics as the headline latency, not the delivered-only median.
+
 **Checks** (`sim/mesh/README.md`, "Sanity checks"; there is no automatic sanity file, so check by hand and report):
+- Every experiment's `raw.csv` contains the metrics `latency_rmean_s`, `latency_rmean_s_p0`, `latency_t50_s`,
+  `latency_t50_s_p0` (and `latency_t50_censored*`). If they are missing, the run used an old simulator; rerun
+  with `--force` after checking `git log`.
+- For each experiment, `tests_<exp>.csv` has rows for `latency_rmean_s_p0` and `latency_t50_s_p0`.
 - `main`: `direct` has the fewest transmissions; `epidemic` the most; `spray_wait` and `resqnet` far fewer
   transmissions per delivered bundle than `epidemic`.
 - `n_gateways`: delivery rises with the number of gateways for every protocol.
@@ -688,21 +710,40 @@ Check `results/paper-mesh/one/crosscheck/sanity.txt`: delivered never exceeds cr
 and `ResQNetReport` created/delivered agree; listener relays equal router transmissions; the same number of
 bundles is created for every method per seed. Note how often a method beats `epidemic` on delivery
 (investigate only if often). By hand: `direct` has hop count 1 for every delivery; `resqnet` has no P0
-evicted for a P1/P2.
+evicted for a P1/P2. `results/paper-mesh/one/crosscheck/raw.csv` also contains `latency_rmean_s[_pk]` and
+`latency_t50_s[_pk]`. The ONE parser computes them the same way as the Python simulator.
 
 **6.2.4 Crosscheck comparison against the Python simulator** (needs `results/paper-mesh/python/crosscheck/raw.csv` from 6.1.5)
+**Fix the equivalence margins before you look at any crosscheck result.** `crosscheck_compare.py` runs a
+TOST equivalence test (Welch two one-sided t-tests) with margins stated in advance:
+- `--abs-margin` (default `0.05`): absolute margin for ratio metrics (`delivery_ratio*`,
+  `buffer_occupancy_frac`, `dead_fraction_end`);
+- `--rel-margin` (default `0.10`, i.e. +-10 % of the Python mean): all other metrics.
+
+Use the defaults. They are the margins in `sos-mesh-research/README.md` section 5. Write them in the report
+**before** opening `compare.md`. Do not rerun with different margins after seeing the output; if you think
+the margins are wrong, ask the user. The command (with the defaults spelled out so the log records them):
 ```bash
 uv run --project research python sos-mesh-research/one/crosscheck_compare.py \
   --python results/paper-mesh/python/crosscheck/raw.csv \
   --one results/paper-mesh/one/crosscheck/raw.csv \
+  --abs-margin 0.05 --rel-margin 0.10 \
   --out results/paper-mesh/crosscheck_compare
 ```
-Writes `compare.csv`, `compare.md`, `compare.tex`: per method and metric, both means with 95 % bootstrap CIs,
-the ONE - Python difference, CI overlap, and a Mann-Whitney U p-value. Only methods present in both are
-compared (Python crosscheck: epidemic, spray_wait, prophet, maxprop, direct, resqnet). Expectation (script
-docstring): agreement "in trend and roughly in level, not exactly". Report which (method, metric) pairs have
-non-overlapping CIs. Known modelling differences are in `sos-mesh-research/README.md` section 9; do not
-"fix" them.
+Outputs in `results/paper-mesh/crosscheck_compare/`:
+- `compare.csv`, `compare.md`, `compare.tex`: per method and metric, both means with 95 % bootstrap CIs, the
+  ONE - Python difference, CI overlap, Mann-Whitney U p, the margin (`eq_margin`), `tost_p`, and
+  `equivalent` (= TOST p < 0.05). `compare.md` states "equivalent within the margin (TOST) in N of M".
+- `ranking.csv`: per metric, Kendall's tau between the two simulators' orderings of the methods by mean
+  (`metric, n_methods, kendall_tau, p`). This is the "same ranking" evidence.
+
+The script prints `... CIs overlap in X, TOST-equivalent in N` at the end. **Report:** the margins, the
+`equivalent` count (N of M) and the list of non-equivalent (method, metric) pairs, and every `kendall_tau`
+with its `p` from `ranking.csv`. CI overlap and a non-significant Mann-Whitney test are **not** evidence of
+agreement (script docstring); do not report them as such. Only methods present in both are compared (Python
+crosscheck: epidemic, spray_wait, prophet, maxprop, direct, resqnet). Expectation (script docstring):
+agreement "in trend and roughly in level, not exactly". Known modelling differences are in
+`sos-mesh-research/README.md` section 9; do not "fix" them.
 
 **6.2.5 Other scenarios and sweeps**
 
@@ -721,12 +762,30 @@ sos-mesh-research/run_batch.sh --jobs 8
 Keep `--xmx` (default 2g) times `--jobs` below the machine's RAM. Failed runs are logged as `FAIL` in
 `batch.log`. Rerunning retries only incomplete runs.
 
+Sweeps (generated settings in `one/settings/sweeps/`; do not regenerate them with `gen_settings.py`). They use
+exactly the Python simulator's sweep values, with 10 seeds per value, so **50 runs per protocol per sweep**
+(8 protocols, 400 runs per sweep). Run index r uses value index r // 10 and seed (r mod 10) + 1:
+
+| Experiment | Values |
+|---|---|
+| `sweep_nodes` | n_nodes 60, 120, 240, 360, 480 |
+| `sweep_range` | 20, 30, 45, 60, 90 m |
+| `sweep_gateways` | 1, 2, 4, 8, 16 gateways (ONE keeps 116 walkers, so the total node count grows with the gateway count) |
+| `sweep_load` | 30, 60, 120, 240, 480 bundles |
+| `sweep_buffer` | 10, 20, 50, 100, 200 bundles (240-bundle load) |
+
+Check with `sos-mesh-research/run_batch.sh --list` that each sweep shows `runs/protocol=50`. The ONE sweeps
+run on the crosscheck world while the Python sweeps start from the Python default world, so compare
+trends, not absolute values (README section 4). Ablation runs are reported as methods
+`resqnet-no_<switch>` (the settings files keep the `resqnet_no_<switch>.txt` names), the same names as the
+Python simulator's ablations.
+
 Runtime estimates (`sos-mesh-research/README.md` section 4, "estimates only, not measured"; 1 job):
 
 | Experiment | Runs | Per run | Total, 1 job |
 |---|---|---|---|
 | crosscheck | 160 | 5-30 s | 15-80 min |
-| each sweep | 320-400 | 5-60 s (480 nodes slowest) | 0.5-4 h |
+| each sweep | 320-400 in the README table (now 400: 8 protocols x 50) | 5-60 s (480 nodes slowest) | 0.5-4 h (written for the old 320-400 runs; expect the upper end) |
 | helsinki | 80 | 1-5 min | 1.5-7 h |
 | mumbai | 80 | 2-10 min | 3-13 h |
 | ablation_crosscheck / ablation_helsinki | 180 / 90 | as crosscheck / helsinki | 15-90 min / 1.5-8 h |
@@ -737,13 +796,15 @@ Runtime estimates (`sos-mesh-research/README.md` section 4, "estimates only, not
 ```bash
 python sos-mesh-research/one/parse_reports.py                       # all experiments
 ```
-Writes per experiment `raw.csv`, `latencies.csv`, `runs.csv`, `sanity.txt`. Read every `sanity.txt`. Note the
+Writes per experiment `raw.csv`, `latencies.csv`, `runs.csv`, `sanity.txt`. Read every `sanity.txt`. Check
+that every `raw.csv` contains `latency_rmean_s`, `latency_rmean_s_p0`, `latency_t50_s` and `latency_t50_s_p0`,
+and that ablation experiments list methods `resqnet-no_<switch>`. Note the
 documented difference (README section 9): ONE does not count a transfer refused for a full store as a
 transmission, while Python does. This matters in `sweep_buffer` and congestion-like settings, not in
 `crosscheck`.
 
-**6.2.7 Crosscheck comparison (final)**: rerun the command from 6.2.4 after all runs are parsed, so the
-reported comparison uses the final files. Optionally, analyse the ONE results with the same analysis code:
+**6.2.7 Crosscheck comparison (final)**: rerun the command from 6.2.4, with the **same** margins, after all
+runs are parsed, so the reported comparison uses the final files. Optionally, analyse the ONE results with the same analysis code:
 `uv run --project research python sim/mesh/analyze.py --root results/paper-mesh/one --out results/paper-mesh/analysis-one`
 (`--root`/`--out` from `analyze.py` argparse; the metric names are identical per the ONE README).
 
@@ -829,7 +890,8 @@ traffic to log export), which phones originate traffic, and how many messages ea
 3. On every phone: set the session label, then tap "Set label". Format:
    `<session>-b<block>-<protocol>-<N>ph`, e.g. `s1-b1-resqnet-6ph`. This becomes `session=<label>` in the
    logs; the analyser's unit of analysis is (session, protocol).
-4. Check Field-trial mode is ON, the relay is running (notification visible), and Bluetooth is on. Keep
+4. Check Field-trial mode is ON, the relay is running (notification visible; the Home screen shows no
+   "Relay: ..." error), and Bluetooth is on. Keep
    screens on if a phone never sees peers (some chipsets ignore hardware scan filters with the screen off).
 5. Gateways: keep them offline until the scenario says so, or keep them at their place with internet.
 6. Start the clock. Generate traffic on the chosen origin phones: Settings > Field-trial mode > test traffic
@@ -854,11 +916,38 @@ uv run --project research python -m sim.mesh.analyze_field_logs field-logs/<date
 ```
 Options from argparse: `--clock-offsets offsets.json` (JSON `{"node": offset_ms}` added to `ts_ms`; phones
 are not synchronised, and negative latencies are counted in `latency_negative_count`), `--session-gap-s`
-(default 1800), `--rssi-at-1m` (default -59), `--path-loss-exp` (default 2.5). Outputs: `metrics.csv`,
-`distributions.csv`, `field_params.json`, `summary.md` (+ `plots/*.pdf`).
+(default 1800), `--rssi-at-1m` (default -59), `--path-loss-exp` (default 2.5), `--match-window-s` (default
+60, see below). Outputs: `metrics.csv`, `distributions.csv`, `peer_map.csv`, `field_params.json`,
+`summary.md` (+ `plots/*.pdf`).
+
+**Peer identity resolution** (`sim/mesh/README.md`, "Peer identity in phone logs"). A phone names a peer by
+node id only after it has read that peer's HELLO. Before that the peer is `tag:<6 hex>` (advertisement node
+tag). Bundles received on the GATT server are labelled `addr:<mac>`, because Android connects from a
+different random address than it advertises with. Before computing anything, the analyser rewrites:
+- `tag:` to the node id whose tag (first 3 bytes of SHA-256(node id)) matches (also `node=` in `contact_end`
+  detail). Tags shared by two ids stay unresolved.
+- `addr:` seen by observer R to node S if S logged a `sent` of the same msg_id to R within `--match-window-s`
+  (evidence `sent_match`), else if S is the only node with a successful `hello` naming R in that window
+  (`hello_window`). Conflicting `sent` matches leave the address unresolved.
+
+`peer_map.csv` (columns `observer, label, node, evidence`) lists every mapping that was made and its
+evidence. The **unresolved** counts are in the notes of `summary.md`, in the line "Peer labels (best effort,
+see peer_map.csv): tag: rows resolved X, unresolved Y; addr: rows resolved X, unresolved Y" (plus any
+addresses left ambiguous). Check `peer_map.csv` and that line, and report both unresolved counts and the
+split of `evidence` values. Clock skew larger than the window loses `addr:` matches. If the unresolved count
+is high, measure the per-phone clock offsets and rerun with `--clock-offsets`. Do not widen
+`--match-window-s` without saying so in the report.
 
 Check: every (session, protocol) of the session sheets appears in `metrics.csv`; the created counts match
 the sheets; `delivered_unknown_origin` and `contacts_unclosed` are small; no unknown-event warnings.
+
+App behaviour to expect in the logs (`sos-mesh-app/README.md`, "One contact"):
+- The gateway score is updated from the peer's **advertisement** at the start of a radio contact if the
+  advert has the gateway flag or a non-zero score, even with no connection. `contact_start` detail carries
+  `peer_gw_score` and `score_updated`. Near a gateway, phones that carry nothing should show score updates.
+- A phone that holds nothing still opens one **ACK-only** session per radio contact (to a gateway or to a
+  non-LOW_BATTERY peer that advertises bundles; never with `acks` off or while it is LOW_BATTERY). These
+  appear as `hello`/`ack_merged` rows with no `sent` rows.
 
 Re-run the Python simulator with the fitted parameters (`ble_range`, `link_capacity`; they never override a
 value an experiment pins or sweeps):
@@ -935,8 +1024,9 @@ may appear that is not in a file produced on this machine.
 
 ## Mesh experiments, Python
 - smoke, legacy check (True/False), map build (extent printed, segment count from mumbai.wkt.json)
-- per experiment: wall time, cpu_s_this_invocation, path to raw.csv / latencies.csv / run_info.json,
-  missing runs
+- per experiment (incl. sensitivity_p0_awake): wall time, cpu_s_this_invocation, path to raw.csv /
+  latencies.csv / run_info.json, missing runs
+- latency_rmean_s* and latency_t50_s* present in every raw.csv (yes/no per experiment)
 - analysis outputs: results/paper-mesh/analysis/ (list summary_*.csv, tests_*.csv, figures)
 - manual sanity checks from 6.1.6: result of each
 
@@ -944,11 +1034,17 @@ may appear that is not in a file produced on this machine.
 - smoke checks (seed row, 4 gateways, complete row, run time)
 - per experiment: runs ok / FAIL from batch.log, wall time, raw.csv path, sanity.txt content summary
 - mumbai worldSize used
-- crosscheck agreement: path to compare.md; list of (method, metric) with non-overlapping CIs
+- sweeps: runs/protocol per sweep from --list (expected 50); ablation method names seen (resqnet-no_<switch>)
+- latency_rmean_s* and latency_t50_s* present in every raw.csv (yes/no per experiment)
+- crosscheck agreement: margins used (--abs-margin, --rel-margin), stated before looking;
+  TOST `equivalent` count (N of M) and the non-equivalent (method, metric) pairs;
+  ranking.csv: kendall_tau and p per metric; paths to compare.md and ranking.csv
 
 ## Field trial
 - sessions run (session sheet per run), phones, protocol order used
-- paths: log folder (not in git), results/paper-mesh/field/{metrics.csv,distributions.csv,field_params.json,summary.md}
+- paths: log folder (not in git), results/paper-mesh/field/{metrics.csv,distributions.csv,peer_map.csv,field_params.json,summary.md}
+- peer resolution: tag: and addr: rows resolved / unresolved (summary.md notes), ambiguous addresses,
+  evidence split in peer_map.csv, --match-window-s and --clock-offsets used
 - field-params rerun: results/paper-mesh/python/main-field/ path
 - problems: phones that never saw peers, upload 401s, killed services
 
@@ -987,6 +1083,8 @@ step that was skipped and why.
 **Python mesh simulator**
 - `mobility` skipped: `sim/maps/mumbai.wkt` missing; build it (6.1.4).
 - Exit code 1: a run is missing; rerun the same command (completed shards are skipped).
+- `raw.csv` has no `latency_rmean_s*` / `latency_t50_s*`: the shards came from a simulator older than the
+  censoring-aware latency commit. Rerun that experiment with `--force`.
 
 **ONE**
 - Compile errors in `one/`: see 4.13. ONE's own `compile.sh`/`compile.bat` pass `-extdirs`, which JDK 9+
@@ -996,6 +1094,8 @@ step that was skipped and why.
 - Runs show `meta,seed` not matching the run index: the `-b i:i` / run-index array assumption is wrong. Stop and report.
 - Out of memory with many jobs: lower `--jobs` or raise `--xmx` within RAM.
 - `transmissions` differ between ONE and Python when stores fill (README section 9). This is expected and documented.
+- A sweep shows `runs/protocol` other than 50 in `--list`: the sweep settings are stale. Do not regenerate them;
+  check `git log -- sos-mesh-research/one/settings/sweeps` and report.
 
 **Android**
 - `:app` tasks not found: no SDK configured (`local.properties` `sdk.dir`, `ANDROID_HOME` or `ANDROID_SDK_ROOT`).
@@ -1006,6 +1106,10 @@ step that was skipped and why.
 - Phones never see each other: screen off on chipsets that ignore hardware scan filters (keep screens on), or
   battery optimisation (Xiaomi, Huawei, some Samsung modes): exclude the app; on Android 8-11, location must be on.
 - Gateway uploads fail with 401: phone clock outside the allowed skew, or wrong id/secret. Release builds need `https://`.
+- The relay stops right after starting and the Home screen shows "Relay: ...": Android refused every
+  `startForeground` variant (README "Known limitations"); usually missing permissions. Grant them and restart.
+- Many `addr:` peers unresolved in `summary.md`: phone clocks differ by more than `--match-window-s`. Use
+  `--clock-offsets`.
 - No uploads at all: gateway mode needs validated internet **and** credentials.
 
 **Web**

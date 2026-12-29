@@ -72,8 +72,7 @@ and `run.py` refuses to append to rows from the old hash: move the old directory
 
 \* Estimates from operation counts, not measured: nothing in this pipeline has been run yet. Each task has a
 timeout (`timeout_s` in the YAML, 300-1800 s); a timed-out task is logged in `skipped.csv` and not retried
-unless `--retry-timeouts`. The current `solve_rounds` builds its score matrix in Python and looks units up with
-`list.index`, so the 150x150 and 400x400 resqnet tasks (especially with the neural scorer) are the slow ones.
+unless `--retry-timeouts`. `solve_rounds` builds its score and synergy matrices in Python loops, so the 150x150 and 400x400 resqnet tasks (especially with the neural scorer) are the slow ones.
 
 Seeds: tuning 0-199 (never reported), v1 test 200-249 (frozen), **v2 test 1000-1999** (the only range the
 config loader accepts). Each scenario is generated from `SeedSequence([SUITE_SALT, seed, U, I])`, so the same
@@ -101,7 +100,7 @@ integer seed at a different size is a different, independent scenario, and nothi
 
 `solve_rounds` is a heuristic for: *maximise the sum of pair scores of units that fill a required team slot,
 each unit at most one incident, at most `slots_i[a]` units of agency `a` at incident `i`*. Its own running total
-also depends on the order of rounds (marginal synergy, 0.25 factor for mismatched units), so it is not a function
+also depends on the order of rounds (marginal synergy; mismatched units are infeasible since v2), so it is not a function
 of the final assignment. `exact_mip` maximises exactly the slot objective above (units beyond capacity or of an
 agency the team does not need earn nothing). `exact_mip_syn` maximises the same with each incident's sum
 multiplied by the synergy tier of the number of agencies present (1, 1, 1.10, 1.15). Both use the

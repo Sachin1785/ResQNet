@@ -71,7 +71,11 @@ def load_raw(exp_dir: Path) -> pd.DataFrame:
     df["sweep"] = df["sweep"].fillna("")
     df["seed"] = df["seed"].astype(int)
     df["value"] = pd.to_numeric(df["value"], errors="coerce")
-    return df.dropna(subset=["value"])
+    df = df.dropna(subset=["value"])
+    # A task interrupted while its rows were written has no runtime_ms row, so --resume reruns it and appends
+    # its rows again; keep one row per key so summary n and CIs are not inflated.
+    key = ["experiment", "config_hash", *BY, "seed", "method", "metric"]
+    return df.drop_duplicates(subset=key, keep="last").reset_index(drop=True)
 
 
 def method_order(exp_dir: Path, df: pd.DataFrame) -> list[str]:

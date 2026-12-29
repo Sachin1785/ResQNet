@@ -153,6 +153,8 @@ def _road_graph(rng: np.random.Generator, n_nodes: int, side_km: float):
     pairs = cKDTree(pos).query_pairs(r, output_type="ndarray")
     if len(pairs) == 0:
         pairs = np.zeros((0, 2), dtype=int)
+    # Fixed edge order (the winding draws below follow it), independent of cKDTree's traversal order.
+    pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]
     adj = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n_nodes, n_nodes))
     _, labels = connected_components(adj, directed=False)
     keep_label = np.bincount(labels).argmax()

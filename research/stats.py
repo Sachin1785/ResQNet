@@ -116,7 +116,9 @@ def paired_tests(df: pd.DataFrame, reference: str, metric: str, by: Iterable[str
                          "ref_mean": float(pair[reference].mean()), "other_mean": float(pair[other].mean()),
                          "delta": float(diff.mean()),
                          "delta_pct": float(diff.mean() / abs(pair[other].mean()) * 100) if pair[other].mean() else math.nan,
-                         "W": stat, "p_raw": p, "r_rb": _rank_biserial(diff),
+                         # r_rb on the same non-tied differences the Wilcoxon test uses (float noise
+                         # below tie_tol would otherwise give r_rb != 0 next to p = 1).
+                         "W": stat, "p_raw": p, "r_rb": _rank_biserial(nz),
                          "win": int(better.sum()), "tie": int((~better & ~worse).sum()), "loss": int(worse.sum())})
     out = pd.DataFrame(rows)
     if not out.empty:

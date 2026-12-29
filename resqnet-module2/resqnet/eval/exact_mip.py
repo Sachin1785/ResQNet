@@ -3,8 +3,8 @@
 Which objective is optimal
 --------------------------
 `solve_rounds` matches units to incidents round by round with Hungarian on pair scores, inside team slots,
-with a path-dependent marginal synergy factor and a 0.25 factor for units whose agency has no open slot.
-Its total is therefore not a fixed function of the final assignment. To get a well-defined optimum we
+with a path-dependent marginal synergy factor (units whose agency has no open slot are infeasible since v2,
+SLOT_MISMATCH_FACTOR = 0). Its running total is therefore not a fixed function of the final assignment. To get a well-defined optimum we
 use the objective `solve_rounds` approximates, defined on the final assignment only:
 
     slot_objective(A) = sum over incidents i, over agencies a in i's team, of the scores w[u, i] of the

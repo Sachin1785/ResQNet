@@ -79,7 +79,13 @@ def _neural_preferences(neural_scorer, gcn_embeddings, personnel, incidents, p_i
     dist = torch.as_tensor(dist_km, dtype=torch.float32)[pi][:, ii]
     inc_attr = torch.tensor([incident_attr(inc, open_[inc["id"]]) for inc in incs], dtype=torch.float32)
     pf = pair_features(units, incs, dist, open_, present)
-    return np.asarray(neural_scorer.preferences(emb, agency_onehot(units), inc_attr, pf), dtype=np.float64)
+    # The featurizer builds CPU tensors; NeuralScorer.try_load puts the scorer on CUDA when available.
+    try:
+        dev = next(neural_scorer.scorer.parameters()).device
+    except (AttributeError, StopIteration, TypeError):
+        dev = emb.device
+    return np.asarray(neural_scorer.preferences(emb.to(dev), agency_onehot(units).to(dev), inc_attr.to(dev), pf.to(dev)),
+                      dtype=np.float64)
 
 
 def solve_rounds(incidents, personnel, score_fn, max_rounds=MAX_ROUNDS, neural_scorer=None, gcn_embeddings=None,

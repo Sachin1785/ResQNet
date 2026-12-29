@@ -34,11 +34,21 @@ settings/                    AppSettings (protocol, ablations, field trial, API 
 
 One contact (each phone acts as GATT client towards the other):
 1. The scanner sees the peer's advertisement (`[2, flags, battery%, gw_score*255, bundle_count, node_tag(3)]`).
+   At the start of the radio contact, if the advertisement has the gateway flag or a non-zero `gw_score`, the
+   phone applies the spec 4.1 score update from it right away (`GatewayScore.onContact(peerIsGateway,
+   adv.gwScore)`), whether or not it will ever connect. This is how a phone that carries nothing, and the GATT
+   server side (which never sees the client's HELLO), still raise their score near a gateway.
 2. The contact loop picks one peer (gateways first, then higher gateway score, then stronger RSSI) that is not
    cooling down and not `LOW_BATTERY` (a `LOW_BATTERY` phone without own bundles only contacts gateways), connects, asks for MTU 517 and discovers the service.
+   A phone that holds nothing connects only for ACKs: one ACK-only session per radio contact, to a gateway or to
+   a non-`LOW_BATTERY` peer that advertises bundles, and never when `acks` is off or the phone itself is
+   `LOW_BATTERY`. Such a session reads HELLO and ACKS, merges, and writes nothing.
 3. It reads HELLO and ACKS, merges the delivered ids (anti-packets), updates the gateway score with the
-   peer's pre-contact score (once per radio contact, not again in later sessions of the same contact), and asks `ForwardingEngine.plan` what to send (neighbour count and contact
+   peer's pre-contact score unless the advertisement already did so in this radio contact, and asks `ForwardingEngine.plan` what to send (neighbour count and contact
    duration come from the scanner; one `decided` set per radio contact so each bundle is drawn once).
+   The score update runs once per radio contact, shared by the advertisement and every GATT session of that
+   contact. The one exception: a peer whose advertisement turns on the gateway flag during the contact counts
+   once more, as a meeting with a gateway.
 4. Each `Transfer` is written to BUNDLE (`Wire.chunk`; a message that fits one write has no header,
    larger ones carry the 4-byte `[seq, total]` header). The response to the last write is 0 (stored)
    or `0x80` (refused: duplicate, delivered, buffer full). On success `ForwardingEngine.onSent` keeps
@@ -153,9 +163,16 @@ GATT session; a failed session is a `hello` row with an empty `bytes` column and
 `received`, `rejected` (detail `reason=<drop reason>`), `evicted`, `expired`, `uploaded`, `server_ack` (status),
 `ack_merged` (`dropped`, `offered`), `battery` (every 60 s, with `awake`, `neighbours`, `carried`, and
 `session=<label>` unless the label is the default `trial`).
-`peer` is the peer's node id once a HELLO from it was read, otherwise `tag:<node_tag>`; `contact_end` repeats the
-label its `contact_start` used. The first contact with a peer is therefore logged as `tag:<node_tag>` on this
-phone: the analyser can map tags to node ids (node_tag = first 3 bytes of SHA-256(node id)).
+`peer` is the peer's node id once a HELLO from it was read in this service run, otherwise `tag:<node_tag>`.
+`contact_end` repeats the label its `contact_start` used, and adds `node=<id>` to detail if a HELLO named the
+peer in the meantime. `contact_start` detail also carries `peer_gw_score` and `score_updated` (the advertisement
+score update above). Rows of bundles received on the GATT server name the connecting device. Android
+usually connects from a different random address than it advertises with, so these rows say `addr:<mac>`
+unless that address was already linked to a node id. That happens when this phone read a HELLO over a
+connection to the same address, or when the scanner saw that address with a known tag. The address-to-node map
+lives only for the service run. The analyser maps the rest: `tag:` peers through
+node_tag = first 3 bytes of SHA-256(node id), and `addr:` peers through the sender's matching `sent`/`hello`
+rows (see `sim/mesh/README.md`).
 
 ## Deviations from SOS_MESH_PROTOCOL_V2
 
@@ -168,6 +185,8 @@ phone: the analyser can map tags to node ids (node_tag = first 3 bytes of SHA-25
   but reassembly failed (a chunk was lost), the server also answers `0x80`, so the client never counts a
   lost bundle as stored.
 - The client reads ACKS on every contact (when `acks` is on), as in the mesh-core README sequence.
+- The spec 4.1 score update may come from the peer's advertisement instead of its HELLO (score quantised to
+  1/255, see above). Without it, a phone that never reads the peer's HELLO would never update.
 - Radio contact for `contactSeconds` and the per-contact `decided` set is the scanner's view (a peer seen
   within the last 30 s); one radio contact may contain several GATT sessions (30 s cooldown between them).
 
@@ -181,6 +200,10 @@ phone: the analyser can map tags to node ids (node_tag = first 3 bytes of SHA-25
   unless the app is excluded from battery optimisation.
 - Wake windows are aligned to wall-clock seconds (`WakeSchedule.isAwake`), so phones with badly wrong clocks
   overlap less. Uploads also need a correct clock (signature skew).
+- If Android refuses every `startForeground` variant (connectedDevice + location, connectedDevice, untyped),
+  the service records the reason in the status (Home screen: "Relay: ...") and stops itself. On some Android
+  versions the system still raises "did not then call startForeground" for that start. The app cannot avoid this
+  once startForeground itself throws. `MeshService.start` checks the permissions first to make it unlikely.
 - The gateway score survives restarts (persisted every 60 s), but neighbour state, cooldowns and `decided`
   sets do not.
 - Test traffic of priority P0 creates real incidents on the backend: use a test backend for trials.

@@ -49,6 +49,7 @@ import net.resqnet.sos.gateway.GatewaySyncWorker
 import net.resqnet.sos.gateway.UploadResult
 import net.resqnet.sos.graph
 import net.resqnet.sos.mesh.ContactContext
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -70,8 +71,11 @@ class MeshService : Service() {
     private val cooldown = PeerCooldown()
     private val devices = ConcurrentHashMap<String, BluetoothDevice>() // node tag -> latest device handle
     private val tagToNode = ConcurrentHashMap<String, String>() // node tag -> node id learned from HELLO
+    private val addressToNode = ConcurrentHashMap<String, String>() // BLE address -> node id learned from HELLO
     private val decidedByContact = ConcurrentHashMap<String, MutableSet<String>>() // "tag@firstSeen" -> plan() decided set
-    private val scoredContacts: MutableSet<String> = ConcurrentHashMap.newKeySet() // contacts whose 4.1 score update is done
+    // Contacts whose 4.1 score update is done ("tag@firstSeen"), plus "tag@firstSeen|gw" once a gateway update was applied.
+    private val scoredContacts: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val idleSessions: MutableSet<String> = ConcurrentHashMap.newKeySet() // contacts that had an ACK-only session
     private val contactLabels = ConcurrentHashMap<String, String>() // "tag@firstSeen" -> peer label logged at contact_start
     private val inbound = ConcurrentHashMap<String, Int>() // client address -> bundles received this connection
     private val forceUpload = AtomicBoolean(false)
@@ -90,8 +94,13 @@ class MeshService : Service() {
         super.onCreate()
         graph = applicationContext.graph
         createChannel()
-        if (!startInForeground()) {
-            Log.e(TAG, "could not enter the foreground (permissions?); stopping")
+        val foregroundError = startInForeground()
+        if (foregroundError != null) {
+            // Every startForeground variant failed. Stopping is all that is left; on some Android versions the
+            // system still reports "did not then call startForeground" for this start, which nothing in the app
+            // can avoid once startForeground itself throws. The UI shows the reason while the process lives.
+            Log.e(TAG, "could not enter the foreground ($foregroundError); stopping")
+            graph.updateStatus { it.copy(serviceRunning = false, serviceError = "could not start in the foreground: $foregroundError") }
             stopSelf()
             return
         }
@@ -101,7 +110,7 @@ class MeshService : Service() {
         registerBluetoothReceiver()
         graph.connectivity.start()
         graph.node.battery = graph.batteryLevel()
-        graph.updateStatus { it.copy(serviceRunning = true, radioError = null) }
+        graph.updateStatus { it.copy(serviceRunning = true, radioError = null, serviceError = null) }
         if (radio.isEnabled()) server.open()
 
         scope.launch { wakeLoop() }
@@ -145,7 +154,15 @@ class MeshService : Service() {
 
     // ---- foreground --------------------------------------------------------------------------------
 
-    private fun startInForeground(): Boolean {
+    /**
+     * Enters the foreground; returns null on success, else the last error. Must call startForeground before
+     * onCreate returns whenever possible: a service started with startForegroundService that stops without
+     * it crashes the app ("did not then call startForeground") on several Android versions.
+     * Order: connectedDevice + location, connectedDevice alone (location is refused when started from the
+     * background, e.g. after boot), then on Android 10+ the untyped call (manifest types; on Android 10 to 13
+     * it does not check the per-type permissions). Before Android 10 the first attempt is already untyped.
+     */
+    private fun startInForeground(): String? {
         val notification = buildNotification("Starting mesh relay")
         val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         val withLocation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && BlePermissions.hasLocation(this)) {
@@ -153,16 +170,26 @@ class MeshService : Service() {
         } else {
             base
         }
+        var error = "unknown"
         for (types in listOf(withLocation, base).distinct()) {
             try {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
-                return true
+                return null
             } catch (e: Exception) {
-                // Location type is refused when started from the background (e.g. after boot); retry without it.
-                Log.w(TAG, "startForeground(types=$types) failed: ${e.javaClass.simpleName}: ${e.message}")
+                error = "${e.javaClass.simpleName}: ${e.message}"
+                Log.w(TAG, "startForeground(types=$types) failed: $error")
             }
         }
-        return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                startForeground(NOTIFICATION_ID, notification)
+                return null
+            } catch (e: Exception) {
+                error = "${e.javaClass.simpleName}: ${e.message}"
+                Log.w(TAG, "untyped startForeground failed: $error")
+            }
+        }
+        return error.take(120)
     }
 
     private fun createChannel() {
@@ -308,12 +335,48 @@ class MeshService : Service() {
 
     private fun peerLabel(tag: String): String = tagToNode[tag] ?: "tag:$tag"
 
+    /**
+     * Field-log label of a GATT client that connected to our server. Android usually connects from a different
+     * random address than the one it advertises with, so this is often `addr:<mac>`; it is the node id when a
+     * HELLO read from that address (as client) or the scanner's tag for it identified the peer.
+     */
+    private fun labelForAddress(address: String): String =
+        addressToNode[address] ?: neighbours.byAddress(address)?.let { peerLabel(it.tag) } ?: "addr:$address"
+
+    private fun rememberPeer(tag: String, address: String?, nodeId: String) {
+        tagToNode[tag] = nodeId
+        if (address != null) {
+            if (addressToNode.size > MAX_ADDRESSES) addressToNode.clear() // addresses rotate; keep the map small
+            addressToNode[address] = nodeId
+        }
+    }
+
+    /**
+     * Spec 4.1 update from the peer's advertisement (spec 5: gateway flag and gw_score), so a phone also learns
+     * from peers it never reads a HELLO from: an idle phone (nothing to send) or the GATT server side, which never
+     * sees the client's HELLO. At most once per radio contact, shared with the GATT path through [scoredContacts];
+     * the one exception is a peer that turns into a gateway during the contact, which counts once more as a
+     * meeting with a gateway. A peer advertising neither the flag nor a score is left to the HELLO of a GATT
+     * session (transitivity with g_B = 0 changes nothing anyway). The advertised score is quantised to 1/255.
+     */
+    private fun scoreFromAdvert(key: String, adv: Advertisement): Boolean {
+        val apply = when {
+            adv.isGateway -> scoredContacts.add(key + GW_MARK).also { if (it) scoredContacts.add(key) }
+            adv.gwScore > 0.0 -> scoredContacts.add(key)
+            else -> false
+        }
+        if (apply) graph.node.onPeerAdvert(adv.isGateway, adv.gwScore)
+        return apply
+    }
+
     private fun onAdvert(device: BluetoothDevice, rssi: Int, adv: Advertisement) {
         val tag = adv.nodeTagHex
         if (tag == graph.node.nodeTag) return
         val now = System.currentTimeMillis()
         val seen = neighbours.onSeen(tag, device.address, rssi, adv, now)
         devices[tag] = device
+        tagToNode[tag]?.let { id -> addressToNode.putIfAbsent(device.address, id) }
+        val scored = (seen.contactStarted || seen.advertChanged) && scoreFromAdvert(contactKey(seen.neighbour), adv)
         if (seen.contactStarted) {
             // contact_end must name the peer the same way, or the analyser cannot pair start and end.
             val label = peerLabel(tag).also { contactLabels[contactKey(seen.neighbour)] = it }
@@ -322,6 +385,7 @@ class MeshService : Service() {
                 detail = FieldLogText.detail(
                     "tag" to tag, "gateway" to adv.isGateway, "low_battery" to adv.lowBattery,
                     "peer_battery_pct" to adv.batteryPct, "peer_bundles" to adv.bundleCount,
+                    "peer_gw_score" to String.format(Locale.ROOT, "%.3f", adv.gwScore), "score_updated" to scored,
                 ),
             )
         }
@@ -337,12 +401,19 @@ class MeshService : Service() {
 
     private fun endContact(n: Neighbour, now: Long, reason: String) {
         devices.remove(n.tag)
-        decidedByContact.remove(contactKey(n))
-        scoredContacts.remove(contactKey(n))
-        val label = contactLabels.remove(contactKey(n)) ?: peerLabel(n.tag)
+        val key = contactKey(n)
+        decidedByContact.remove(key)
+        scoredContacts.remove(key)
+        scoredContacts.remove(key + GW_MARK)
+        idleSessions.remove(key)
+        val label = contactLabels.remove(key) ?: peerLabel(n.tag)
         graph.fieldLog.log(
             FieldEvent.CONTACT_END, peer = label, rssi = n.rssi,
-            detail = FieldLogText.detail("contact_s" to (n.lastSeenMs - n.firstSeenMs) / 1000, "tag" to n.tag, "reason" to reason),
+            detail = FieldLogText.detail(
+                "contact_s" to (n.lastSeenMs - n.firstSeenMs) / 1000, "tag" to n.tag, "reason" to reason,
+                // contact_start may have used tag:<tag> before the first HELLO; name the node for the analyser.
+                "node" to tagToNode[n.tag]?.takeIf { it != label },
+            ),
         )
     }
 
@@ -359,15 +430,26 @@ class MeshService : Service() {
             if (!awake || !radio.isEnabled() || !BlePermissions.hasRequired(this)) continue
             val store = graph.store
             val node = graph.node
-            if (store.count() == 0) continue // nothing we could send
             val cfg = graph.settings.protocolConfig()
             val selfLow = node.lowBattery(cfg)
+            // Holding nothing, the only reason to connect is the peer's ACKs (4.2 step 2): one ACK-only session per
+            // radio contact, to a gateway or to a peer that advertises bundles (it may hold acks we lack). Not when
+            // ACKs are off or this phone is LOW_BATTERY. The gateway score needs no connection (scoreFromAdvert).
+            val idle = store.count() == 0
+            if (idle && (!cfg.acks || selfLow)) continue
             // LOW_BATTERY sends only its own bundles to relays (4.3), but hands everything to a gateway (10.1).
             val gatewaysOnly = selfLow && store.carriedOwnCount() == 0
             val now = System.currentTimeMillis()
             val candidate = neighbours.active(now)
                 .filter { devices.containsKey(it.tag) && cooldown.canConnect(it.tag, now) }
-                .filter { it.advert.isGateway || (!gatewaysOnly && !it.advert.lowBattery) } // a LOW_BATTERY peer gets nothing (4.3)
+                .filter {
+                    if (idle) {
+                        contactKey(it) !in idleSessions &&
+                            (it.advert.isGateway || (it.advert.bundleCount > 0 && !it.advert.lowBattery))
+                    } else {
+                        it.advert.isGateway || (!gatewaysOnly && !it.advert.lowBattery) // a LOW_BATTERY peer gets nothing (4.3)
+                    }
+                }
                 .sortedWith(
                     compareByDescending<Neighbour> { it.advert.isGateway }
                         .thenByDescending { it.advert.gwScore }
@@ -375,6 +457,7 @@ class MeshService : Service() {
                 )
                 .firstOrNull() ?: continue
             if (!cooldown.tryBegin(candidate.tag, now)) continue
+            if (idle) idleSessions += contactKey(candidate)
             runContact(candidate)
         }
     }
@@ -386,6 +469,8 @@ class MeshService : Service() {
         }
         val session = GattClientSession(this, device)
         var ok = false
+        var scoreKey: String? = null // claimed in scoredContacts by this session
+        var scoreDone = false
         contactInProgress = true
         try {
             val outcome = withTimeoutOrNull(CONTACT_TIMEOUT_MS) {
@@ -393,6 +478,9 @@ class MeshService : Service() {
                     session.open()
                     val now = System.currentTimeMillis()
                     val key = contactKey(neighbours.get(n.tag) ?: n)
+                    // 4.1: once per radio contact, not per GATT session; the advertisement may already have done it.
+                    val claim = scoredContacts.add(key)
+                    if (claim) scoreKey = key
                     val ctx = ContactContext(
                         peerTag = n.tag,
                         rssi = neighbours.get(n.tag)?.rssi ?: n.rssi,
@@ -400,16 +488,21 @@ class MeshService : Service() {
                         contactSeconds = neighbours.contactSeconds(n.tag, now),
                         deadlineMs = now + CONTACT_BUDGET_MS,
                         mtu = session.mtu,
-                        updateScore = key !in scoredContacts, // 4.1: once per radio contact, not per GATT session
+                        updateScore = claim,
                     )
                     val decided = decidedByContact.getOrPut(key) { ConcurrentHashMap.newKeySet() }
-                    graph.node.runClientContact(session, ctx, decided).also { if (it.scoreUpdated) scoredContacts += key }
+                    graph.node.runClientContact(session, ctx, decided).also {
+                        if (it.scoreUpdated) {
+                            scoreDone = true
+                            if (it.peerIsGateway) scoredContacts += key + GW_MARK
+                        }
+                    }
                 }
             }
             if (outcome == null) {
                 logSessionFailure(n, "session timeout")
             } else {
-                outcome.peerNodeId?.let { tagToNode[n.tag] = it }
+                outcome.peerNodeId?.let { rememberPeer(n.tag, device.address, it) }
                 ok = outcome.success
                 contacts++
                 graph.updateStatus {
@@ -425,6 +518,7 @@ class MeshService : Service() {
         } catch (e: Exception) {
             logSessionFailure(n, e.message ?: e.javaClass.simpleName)
         } finally {
+            scoreKey?.let { if (!scoreDone) scoredContacts.remove(it) } // failed before HELLO: a later session may score
             session.close()
             cooldown.end(n.tag, ok, System.currentTimeMillis())
             contactInProgress = false
@@ -454,7 +548,7 @@ class MeshService : Service() {
 
         override fun onBundle(payload: ByteArray, device: BluetoothDevice): Boolean {
             val n = neighbours.byAddress(device.address)
-            val label = n?.let { peerLabel(it.tag) } ?: "addr:${device.address}"
+            val label = labelForAddress(device.address)
             val stored = graph.node.onBundleReceived(payload, label, n?.rssi)
             if (stored) inbound.merge(device.address, 1) { a, b -> a + b }
             return stored
@@ -468,8 +562,9 @@ class MeshService : Service() {
             val count = inbound.remove(device.address) ?: 0
             if (count > 0) {
                 val tag = neighbours.byAddress(device.address)?.tag ?: "addr:${device.address}"
+                val nodeId = tagToNode[tag] ?: addressToNode[device.address]
                 scope.launch(Dispatchers.IO) {
-                    graph.peers.onContact(tag, tagToNode[tag], 0, count, "inbound $count", System.currentTimeMillis())
+                    graph.peers.onContact(tag, nodeId, 0, count, "inbound $count", System.currentTimeMillis())
                 }
             }
         }
@@ -610,6 +705,8 @@ class MeshService : Service() {
         private const val CONTACT_BUDGET_MS = 30_000L
         private const val STATUS_TICK_MS = 2_000L
         private const val UPLOAD_IDLE_MS = 30_000L
+        private const val GW_MARK = "|gw"
+        private const val MAX_ADDRESSES = 1_000
 
         /** True while an instance is running in this process (for the UI and tests). */
         @Volatile var running: Boolean = false

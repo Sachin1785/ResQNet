@@ -23,6 +23,20 @@ offset from ``--clock-offsets`` (JSON ``{"node": offset_ms}``, added to ``ts_ms`
 origin's ``created`` time and the gateway's delivery time, so it carries the skew between those two
 clocks; negative latencies are counted in ``latency_negative_count``.
 
+Peer identity (best effort): the app names a peer by node id once it read a HELLO from it, else
+``tag:<6 hex>`` (advertisement node tag) or, for bundles received on its GATT server, ``addr:<mac>``
+(Android connects from a different random address than it advertises with). Before any analysis:
+- ``tag:`` peers are rewritten to the node id whose tag (first 3 bytes of SHA-256(node id), spec 10.9) matches,
+  among every node id in the logs (``node`` column, and ``peer`` and ``detail node=`` values). Tags shared by
+  two ids stay as they are.
+- ``addr:`` peers of an observer R are rewritten to node S when the logs show who it was: S has a ``sent``
+  row to R with the same msg_id within ``--match-window-s`` (default 60 s) of R's row (strong evidence), or,
+  failing that, S is the only node with a ``hello`` row naming R within that window (weak evidence). If the
+  strong votes name more than one node, the address is left unresolved.
+The rewrite makes both phones' views of a contact use the same pair of ids. ``peer_map.csv`` lists every
+mapping with its evidence. The counts are in the summary notes. The original label is kept in
+``row['peer_raw']``.
+
 Sessions: rows of a node that logged ``session=<id>`` in ``detail`` belong to that session until the
 node logs another ``session=``. Other rows are grouped per protocol and split into sessions wherever
 no node logged anything for more than ``--session-gap-s`` seconds (ids ``<protocol>-s01`` ...). The
@@ -50,15 +64,17 @@ Definitions (same names and meaning as the simulator, spec section 7):
   throughput_bundles_per_s and bytes_per_s per contact of >= 1 s (``sent`` rows between the two
   endpoints inside the contact / duration).
 
-Outputs in --out: metrics.csv (long format read by sim/mesh/analyze.py), distributions.csv,
+Outputs in --out: metrics.csv (long format read by sim/mesh/analyze.py), distributions.csv, peer_map.csv,
 field_params.json (``params`` is merged into simulator configs by ``--field-params``), summary.md,
 and with --plots plots/*.pdf.
 """
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import glob
+import hashlib
 import json
 import math
 import os
@@ -134,6 +150,90 @@ def read_logs(folder, offsets):
                              "detail": parse_detail(r.get("detail"))})
     rows.sort(key=lambda r: (r["ts"], r["node"]))
     return files, rows, unknown, bad
+
+
+# ------------------------------------------------------------------------------------------ peer identity
+def node_tag(node_id):
+    """Advertisement node tag of a node id: first 3 bytes of SHA-256(UTF-8 id) as 6 hex digits (spec 10.9)."""
+    return hashlib.sha256(node_id.encode("utf-8")).hexdigest()[:6]
+
+
+def _is_label(peer):
+    return peer.startswith("tag:") or peer.startswith("addr:")
+
+
+def resolve_peers(rows, window_s=60.0):
+    """Rewrites ``tag:`` and ``addr:`` peers to node ids where the logs allow (see module docstring).
+
+    Returns (stats dict, list of mapping rows for peer_map.csv). Keeps the original label in ``peer_raw``.
+    """
+    ids = {r["node"] for r in rows}
+    ids |= {r["peer"] for r in rows if r["peer"] and not _is_label(r["peer"])}
+    ids |= {r["detail"]["node"] for r in rows if r["detail"].get("node")}
+    by_tag = defaultdict(set)
+    for i in ids:
+        by_tag[node_tag(i)].add(i)
+    tag_map = {t: next(iter(s)) for t, s in by_tag.items() if len(s) == 1}
+    stats = Counter()
+    mapping = []
+    used_tags = {}
+    for r in rows:
+        r["peer_raw"] = r["peer"]
+        if r["peer"].startswith("tag:"):
+            t = r["peer"][4:].lower()
+            named = r["detail"].get("node")  # contact_end names the node once a HELLO identified it
+            if t in tag_map or (named and node_tag(named) == t):
+                r["peer"] = tag_map.get(t) or named
+                stats["tag_rows_resolved"] += 1
+                used_tags[t] = r["peer"]
+            else:
+                stats["tag_rows_unresolved"] += 1
+    for t, i in sorted(used_tags.items()):
+        mapping.append({"observer": "*", "label": "tag:" + t, "node": i, "evidence": "node_tag"})
+
+    # addr: peers. Index the senders' view: sent rows by (receiver, msg_id) and successful hello rows by peer.
+    sent_by = defaultdict(list)
+    hello_by = defaultdict(list)
+    for r in rows:
+        if r["event"] == "sent" and r["peer"] and r["msg_id"]:
+            sent_by[(r["peer"], r["msg_id"])].append((r["ts"], r["node"]))
+        elif r["event"] == "hello" and r["peer"] and not _is_label(r["peer"]) and "error" not in r["detail"]:
+            hello_by[r["peer"]].append((r["ts"], r["node"]))
+    for v in hello_by.values():
+        v.sort()
+    strong, weak = defaultdict(Counter), defaultdict(set)
+    for r in rows:
+        if not r["peer"].startswith("addr:"):
+            continue
+        obs, key = r["node"], (r["node"], r["peer"])
+        if r["msg_id"]:
+            for ts, sender in sent_by.get((obs, r["msg_id"]), ()):
+                if sender != obs and abs(ts - r["ts"]) <= window_s:
+                    strong[key][sender] += 1
+        hs = hello_by.get(obs, [])
+        lo = bisect.bisect_left(hs, (r["ts"] - window_s, ""))
+        hi = bisect.bisect_right(hs, (r["ts"] + window_s, "\uffff"))
+        weak[key] |= {sender for _, sender in hs[lo:hi] if sender != obs}
+    addr_map = {}
+    for key in set(strong) | set(weak):
+        if strong.get(key):
+            if len(strong[key]) == 1:
+                addr_map[key] = (next(iter(strong[key])), "sent_match")
+            else:
+                stats["addr_ambiguous"] += 1
+        elif len(weak.get(key, ())) == 1:
+            addr_map[key] = (next(iter(weak[key])), "hello_window")
+    for r in rows:
+        if r["peer"].startswith("addr:"):
+            hit = addr_map.get((r["node"], r["peer"]))
+            if hit:
+                r["peer"] = hit[0]
+                stats["addr_rows_resolved"] += 1
+            else:
+                stats["addr_rows_unresolved"] += 1
+    for (obs, label), (node, how) in sorted(addr_map.items()):
+        mapping.append({"observer": obs, "label": label, "node": node, "evidence": how})
+    return stats, mapping
 
 
 def assign_sessions(rows, gap_s):
@@ -373,6 +473,8 @@ def main(argv=None):
     ap.add_argument("--session-gap-s", type=float, default=1800.0)
     ap.add_argument("--rssi-at-1m", type=float, default=-59.0)
     ap.add_argument("--path-loss-exp", type=float, default=2.5)
+    ap.add_argument("--match-window-s", type=float, default=60.0,
+                    help="time window for mapping addr: peers to the sender's sent/hello rows")
     ap.add_argument("--plots", action="store_true", help="write CDF PDFs (needs matplotlib)")
     args = ap.parse_args(argv)
 
@@ -380,9 +482,16 @@ def main(argv=None):
     files, rows, unknown, bad = read_logs(args.folder, offsets)
     if not rows:
         raise SystemExit(f"no usable rows in {len(files)} CSV files under {args.folder}")
+    peer_stats, peer_map = resolve_peers(rows, args.match_window_s)
     keys = assign_sessions(rows, args.session_gap_s)
     notes = ["Phone clocks are not synchronised; latencies include clock skew between origin and gateway"
              + (" (per-node offsets applied from --clock-offsets)." if offsets else ".")]
+    if peer_stats:
+        notes.append("Peer labels (best effort, see peer_map.csv): "
+                     f"tag: rows resolved {peer_stats['tag_rows_resolved']}, unresolved {peer_stats['tag_rows_unresolved']}; "
+                     f"addr: rows resolved {peer_stats['addr_rows_resolved']}, unresolved {peer_stats['addr_rows_unresolved']}"
+                     + (f"; {peer_stats['addr_ambiguous']} addresses left unresolved because the sent rows named "
+                        "several senders" if peer_stats["addr_ambiguous"] else "") + ".")
     if unknown:
         notes.append("Ignored unknown events: " + ", ".join(f"{k} x{v}" for k, v in sorted(unknown.items())))
     if bad:
@@ -419,6 +528,10 @@ def main(argv=None):
         w = csv.writer(fh)
         w.writerow(["session", "method", "kind", "value"])
         w.writerows(dist_rows)
+    with open(os.path.join(args.out, "peer_map.csv"), "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=["observer", "label", "node", "evidence"])
+        w.writeheader()
+        w.writerows(peer_map)
 
     pooled = defaultdict(list)
     for by_kind in by_method_dists.values():
@@ -455,7 +568,7 @@ def main(argv=None):
     if args.plots:
         write_plots(args.out, by_method_dists)
     print(f"wrote {args.out}: metrics.csv ({len(metric_rows)} rows), distributions.csv ({len(dist_rows)} rows), "
-          f"field_params.json, summary.md" + (", plots/" if args.plots else ""))
+          f"field_params.json, peer_map.csv, summary.md" + (", plots/" if args.plots else ""))
 
 
 if __name__ == "__main__":

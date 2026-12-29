@@ -25,6 +25,8 @@ data class MeshStatus(
     val lastUpload: String? = null,
     val uploadError: String? = null,
     val radioError: String? = null,
+    /** Why the relay service could not start (e.g. Android refused the foreground start); null once it runs. */
+    val serviceError: String? = null,
 ) {
     val roleLabel: String
         get() = when {

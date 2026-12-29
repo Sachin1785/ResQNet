@@ -149,6 +149,9 @@ private fun StatusCard(s: MeshStatus, relayOn: Boolean, onRelay: (Boolean) -> Un
             s.lastContact?.let { Text("Last contact: $it", style = MaterialTheme.typography.bodySmall) }
             s.lastUpload?.let { Text("Last upload: $it", style = MaterialTheme.typography.bodySmall) }
             s.radioError?.let { Text("Radio: $it", style = MaterialTheme.typography.bodySmall, color = WarnAmber) }
+            if (!s.serviceRunning) {
+                s.serviceError?.let { Text("Relay: $it", style = MaterialTheme.typography.bodySmall, color = WarnAmber) }
+            }
         }
     }
 }

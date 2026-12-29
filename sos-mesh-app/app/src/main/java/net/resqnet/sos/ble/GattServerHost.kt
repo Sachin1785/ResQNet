@@ -40,6 +40,8 @@ class GattServerHost(private val ctx: Context, private val handler: Handler) {
 
     @Volatile private var server: BluetoothGattServer? = null
     private val mtus = ConcurrentHashMap<String, Int>()
+    /** Addresses with a live link as seen by the server callback (also set when we connected to them as client). */
+    private val connected: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val snapshots = HashMap<String, ByteArray>()
     private val reassemblers = HashMap<String, Reassembler>()
 
@@ -93,6 +95,7 @@ class GattServerHost(private val ctx: Context, private val handler: Handler) {
             Log.w(TAG, "close", e)
         }
         mtus.clear()
+        connected.clear()
         synchronized(snapshots) { snapshots.clear() }
         synchronized(reassemblers) { reassemblers.clear() }
     }
@@ -102,6 +105,7 @@ class GattServerHost(private val ctx: Context, private val handler: Handler) {
     fun onBluetoothOff() {
         server = null
         mtus.clear()
+        connected.clear()
         synchronized(snapshots) { snapshots.clear() }
         synchronized(reassemblers) { reassemblers.clear() }
     }
@@ -133,10 +137,15 @@ class GattServerHost(private val ctx: Context, private val handler: Handler) {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
-                    forget(device.address)
-                    handler.onClientConnected(device)
+                    // Android also reports STATE_CONNECTED here when our own GATT client connects to a device that
+                    // is already connected to us. Resetting then would drop a half-reassembled bundle from that peer.
+                    if (connected.add(device.address)) {
+                        forget(device.address)
+                        handler.onClientConnected(device)
+                    }
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    connected.remove(device.address)
                     forget(device.address)
                     handler.onClientDisconnected(device)
                 }

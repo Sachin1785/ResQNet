@@ -101,6 +101,16 @@ class MeshNode(
 
     fun gatewayScore(nowSeconds: Long = nowS()): Double = score().value(nowSeconds)
 
+    /**
+     * Spec 4.1 update from a peer's advertisement (gateway flag, gw_score quantised to 1/255) for contacts in
+     * which no HELLO is read by this phone. The caller makes sure it runs at most once per radio contact
+     * (MeshService.scoreFromAdvert, shared with [ContactContext.updateScore]).
+     */
+    fun onPeerAdvert(peerIsGateway: Boolean, peerScore: Double) {
+        score().onContact(peerIsGateway, peerScore, nowS())
+        notifyChanged() // gw_score is in our advertisement
+    }
+
     fun carryingP0(): Boolean = store.carriedCount(Priority.P0) > 0
 
     fun hello(cfg: ProtocolConfig = config(), nowSeconds: Long = nowS()): Hello =
@@ -137,7 +147,7 @@ class MeshNode(
             log.log(FieldEvent.REJECTED, peer = peerLabel, bytes = bytes.size, rssi = rssi, detail = FieldLogText.detail("reason" to "bad_format"))
             return false
         }
-        val prios = prioritySnapshot(cfg)
+        val prios = prioritySnapshot(cfg, nowS())
         val a = engine(cfg).receive(store, b, b.copies, nowS())
         logAdmission(a, b, prios, peerLabel, bytes.size, rssi)
         if (a.accept) {
@@ -156,7 +166,7 @@ class MeshNode(
     fun originate(b: Bundle, source: String): Admission {
         require(b.originDeviceId == nodeId) { "own bundles must carry originDeviceId = nodeId" }
         val cfg = config()
-        val prios = prioritySnapshot(cfg)
+        val prios = prioritySnapshot(cfg, nowS())
         val engine = engine(cfg)
         val a = engine.originate(store, b, nowS())
         logAdmission(a, b, prios, peer = null, bytes = null, rssi = null)
@@ -270,10 +280,19 @@ class MeshNode(
 
     // ---- housekeeping -----------------------------------------------------------------------------
 
-    /** Drops bundles past LIFETIME_S (spec 2) and logs them. */
+    /**
+     * Drops bundles past LIFETIME_S (spec 2) and logs them with their priority. Relayed bundles are deleted from
+     * the store, so the priority is captured by the predicate before deletion. Same predicate as mesh-core's
+     * ForwardingEngine.purgeExpired (`ProtocolConfig.isExpired`), called on the store directly for that reason.
+     */
     fun purgeExpired(): List<String> {
-        val ids = engine().purgeExpired(store, nowS())
-        ids.forEach { id -> log.log(FieldEvent.EXPIRED, msgId = id, priority = store.peek(id)?.priority, detail = "lifetime") }
+        val cfg = config()
+        val now = nowS()
+        val prios = HashMap<String, Priority>()
+        val ids = store.purgeExpired { b -> cfg.isExpired(b, now).also { if (it) prios[b.msgId] = b.priority } }
+        ids.forEach { id ->
+            log.log(FieldEvent.EXPIRED, msgId = id, priority = prios[id] ?: store.peek(id)?.priority, detail = "lifetime")
+        }
         return ids
     }
 
@@ -283,9 +302,15 @@ class MeshNode(
         nodeState?.saveGatewayScore(s.storedValue, s.storedTimeSeconds)
     }
 
-    /** Priorities of live bundles, captured only when an eviction is possible (relayed rows vanish on eviction). */
-    private fun prioritySnapshot(cfg: ProtocolConfig): Map<String, Priority> =
-        if (store.count() >= cfg.bufferCapacity - 1) store.all().associate { it.msgId to it.priority } else emptyMap()
+    /**
+     * Priorities of the bundles admission may drop (relayed rows are deleted before the log row is written):
+     * every live bundle when an eviction is possible, else only the expired ones admit() will purge.
+     */
+    private fun prioritySnapshot(cfg: ProtocolConfig, nowSeconds: Long): Map<String, Priority> {
+        val live = store.all()
+        val full = live.size >= cfg.bufferCapacity - 1
+        return live.filter { full || cfg.isExpired(it, nowSeconds) }.associate { it.msgId to it.priority }
+    }
 
     private fun logAdmission(a: Admission, b: Bundle, prios: Map<String, Priority>, peer: String?, bytes: Int?, rssi: Int?) {
         a.expiredIds.forEach { id ->

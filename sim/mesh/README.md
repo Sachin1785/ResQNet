@@ -219,7 +219,7 @@ results/paper-mesh/python/<experiment>/runs/           per-run shards (resume st
 results/paper-mesh/python/<experiment>-field/          same, for runs with --field-params
 results/paper-mesh/python/legacy_v1/                   --legacy output (results.json, RESULTS.md)
 results/paper-mesh/analysis/                           analyze.py: summary_*.csv, tests_*.csv, tables/*.tex, figures/*.pdf, README_generated.md
-results/paper-mesh/field/                              analyze_field_logs.py: metrics.csv, distributions.csv, field_params.json, summary.md
+results/paper-mesh/field/                              analyze_field_logs.py: metrics.csv, distributions.csv, peer_map.csv, field_params.json, summary.md
 ```
 
 `sweep_param` is `none` and `sweep_value` `default` for experiments without a sweep. Results are not
@@ -232,6 +232,20 @@ estimated from phone logs (each left out when there is too little data). `--fiel
 into every run with this precedence: Config defaults < field params < experiment `base` < method config
 < sweep value. They replace defaults, but never a value an experiment pins (crosscheck pins everything)
 or the swept parameter. Such runs go to `<experiment>-field/`.
+
+**Peer identity in phone logs (best effort).** A phone names a peer by node id only after it read that peer's
+HELLO. Before that it uses `tag:<6 hex>` (the advertisement node tag). Bundles received on its GATT server are
+labelled `addr:<mac>`, because Android connects from a different random address than it advertises with.
+Before computing anything, `analyze_field_logs.py` rewrites these labels so that both phones' views of a
+contact use the same pair of node ids:
+- `tag:` becomes the node id whose tag (first 3 bytes of SHA-256(node id), spec 10.9) matches, among every id
+  in the logs. A `node=` value in `contact_end` detail is also accepted. Tags that two ids share stay unresolved.
+- `addr:` seen by observer R becomes node S if S logged a `sent` of the same msg_id to R within
+  `--match-window-s` (default 60 s) (`sent_match`). Otherwise it becomes S if S is the only node with a successful
+  `hello` naming R within that window (`hello_window`). Conflicting `sent` matches leave the address
+  unresolved.
+`peer_map.csv` lists each mapping and its evidence. The summary notes give resolved and unresolved row counts.
+Clock skew larger than the window loses matches. Correct it with `--clock-offsets`.
 
 ## Crosscheck scenario (replicated in ONE)
 

@@ -1,0 +1,24 @@
+experiment: smoke
+description: Pipeline check, every method on tiny instances (3 seeds). Not a result.
+claim: none (sanity check only)
+seeds: 1000-1002
+seed_assignment: all
+sizes: [[10, 6], [20, 10]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - resqnet_mcfp
+  - resqnet_neural
+  - greedy_nearest
+  - hungarian_distance
+  - teacher_hungarian
+  - round_robin
+  - greedy_delta_j
+  - exact_mip
+  - exact_mip_syn
+  - legacy_v1_neural
+  - {name: resqnet_no_slots, method: resqnet, params: {use_slots: false}}
+sweep:
+  grid: {scenario.closure_fraction: [0.0, 0.2], scenario.closure_info: [informed, stale]}
+timeout_s: 300

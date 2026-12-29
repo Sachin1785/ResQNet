@@ -1,0 +1,22 @@
+experiment: road_closures
+description: >
+  Close 0, 10, 20, 30 % of directed road edges (nested per seed, same semantics as apply_road_closures).
+  informed: methods see the post-closure distances; stale: methods dispatch on the pre-closure map and are
+  scored on the real (post-closure) roads.
+claim: C4 - degradation of each method under road damage, with and without up-to-date map information.
+seeds: 1000-1199
+seed_assignment: all
+sizes: [[50, 30]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - resqnet_mcfp
+  - greedy_nearest
+  - hungarian_distance
+  - teacher_hungarian
+  - round_robin
+  - greedy_delta_j
+sweep:
+  grid: {scenario.closure_fraction: [0.0, 0.1, 0.2, 0.3], scenario.closure_info: [informed, stale]}
+timeout_s: 600

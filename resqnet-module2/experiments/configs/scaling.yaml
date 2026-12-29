@@ -1,0 +1,21 @@
+experiment: scaling
+description: >
+  Runtime versus size, U = I in {10, 25, 50, 100, 200, 400}, 20 seeds per size. Run with --workers 1 so the
+  runtimes are not distorted by parallel load. Quality metrics are recorded too.
+claim: C6 - runtime of ResQNet against baselines as the instance grows (log-log figure).
+seeds: 1000-1019
+seed_assignment: all
+sizes: [[10, 10], [25, 25], [50, 50], [100, 100], [200, 200], [400, 400]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - resqnet_mcfp
+  - resqnet_neural
+  - greedy_nearest
+  - hungarian_distance
+  - teacher_hungarian
+  - round_robin
+  - greedy_delta_j
+timeout_s: 1800
+recommended_workers: 1

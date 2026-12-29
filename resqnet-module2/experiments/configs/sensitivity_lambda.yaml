@@ -1,0 +1,22 @@
+experiment: sensitivity_lambda
+description: >
+  Survival decay rate lambda in {0.0202, 0.0513, 0.1054} per minute (2 %, 5 %, 10 % loss per minute, the
+  pre-registered sensitivity values). lambda changes the metric for every method and the objective of
+  greedy_delta_j (which is re-optimised at each lambda); the other methods do not use lambda.
+claim: C3 - the ranking of methods on J does not depend on the choice of lambda.
+seeds: 1000-1199
+seed_assignment: all
+sizes: [[50, 30]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - resqnet_mcfp
+  - greedy_nearest
+  - hungarian_distance
+  - teacher_hungarian
+  - round_robin
+  - greedy_delta_j
+sweep:
+  grid: {lambda: [0.0202, 0.0513, 0.1054]}
+timeout_s: 600

@@ -25,6 +25,8 @@ dependencies = [
     "uvicorn>=0.52.3",
     "scikit-learn>=1.7.2",
     "pandas>=2.0",  # scripts/run_benchmarks_and_ablations.py
+    "pyyaml>=6.0",  # experiments/configs (resqnet.eval.config)
+    "matplotlib>=3.8",  # experiments/plots.py
 ]
 
 [project.optional-dependencies]

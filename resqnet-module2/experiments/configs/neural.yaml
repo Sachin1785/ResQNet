@@ -1,0 +1,20 @@
+experiment: neural
+description: >
+  Learned scorer versus its teacher at 50x30. resqnet = solve_rounds on the analytic score (the teacher);
+  resqnet_neural = retrained scorer, only if its manifest validates the domain (else skipped and logged);
+  resqnet_neural_ungated = the same checkpoint loaded even if the gate failed (meta neural_gate_passed says
+  which); legacy_v1_neural = the frozen v1 scorer and pipeline (weights/legacy-v1).
+claim: C8 - whether the learned scorer adds anything over the analytic teacher (null result reported if not).
+seeds: 1000-1199
+seed_assignment: all
+sizes: [[50, 30]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - teacher_hungarian
+  - resqnet_neural
+  - {name: resqnet_neural_knn, method: resqnet_neural, params: {domain: knn}}
+  - resqnet_neural_ungated
+  - legacy_v1_neural
+timeout_s: 900

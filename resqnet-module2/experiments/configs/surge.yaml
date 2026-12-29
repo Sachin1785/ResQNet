@@ -1,0 +1,19 @@
+experiment: surge
+description: >
+  Regional imbalance: 70 % of incidents in one cell of the 3x3 grid (surge=true) versus uniform incidents
+  (surge=false), at 100x60. Tests whether MCFP regional guidance helps when demand is concentrated.
+claim: C5 - MCFP guidance (resqnet_mcfp vs resqnet) under regional surge; null result reported if none.
+seeds: 1000-1199
+seed_assignment: all
+sizes: [[100, 60]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - resqnet_mcfp
+  - greedy_nearest
+  - hungarian_distance
+  - teacher_hungarian
+sweep:
+  grid: {scenario.surge: [false, true]}
+timeout_s: 900

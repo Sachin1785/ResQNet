@@ -1,0 +1,21 @@
+experiment: ablation
+description: >
+  ResQNet component ablations at 50x30: team slots, synergy, number of rounds, MCFP guidance, neural scorer,
+  and an evaluator ablation with no survival decay (lambda = 0, same assignment as resqnet).
+claim: >
+  C2 - each component (slots, synergy, multiple rounds, MCFP) contributes, or its null effect is reported.
+seeds: 1000-1199
+seed_assignment: all
+sizes: [[50, 30]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - {name: resqnet, method: resqnet, params: {max_rounds: 3}}
+  - {name: resqnet_no_slots, method: resqnet, params: {use_slots: false}}
+  - {name: resqnet_no_synergy, method: resqnet, params: {use_synergy: false}}
+  - {name: resqnet_rounds1, method: resqnet, params: {max_rounds: 1}}
+  - {name: resqnet_rounds2, method: resqnet, params: {max_rounds: 2}}
+  - {name: resqnet_mcfp, method: resqnet_mcfp}
+  - {name: resqnet_neural, method: resqnet_neural}
+  - {name: resqnet_lambda0, method: resqnet, eval: {lambda: 0.0}}
+timeout_s: 600

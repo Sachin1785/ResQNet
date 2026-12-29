@@ -1,0 +1,23 @@
+experiment: optimality_gap
+description: >
+  Small instances (U*I <= 400) where the exact slot-capacity optimum is computed with HiGHS. exact_mip
+  maximises the linear slot objective, exact_mip_syn the synergy-weighted one; analyze.py derives
+  opt_gap_pct and opt_gap_syn_pct for every method. 200 seeds split over four sizes.
+claim: C7 - ResQNet's distance from the exact optimum of the objective it approximates.
+seeds: 1000-1199
+seed_assignment: split
+sizes: [[10, 6], [20, 10], [20, 20], [30, 13]]
+scenario: {grid_size: 3}
+eval: {lambda: 0.0513}
+methods:
+  - resqnet
+  - resqnet_mcfp
+  - resqnet_neural
+  - greedy_nearest
+  - hungarian_distance
+  - teacher_hungarian
+  - round_robin
+  - greedy_delta_j
+  - {name: exact_mip, method: exact_mip, params: {time_limit_s: 120}}
+  - {name: exact_mip_syn, method: exact_mip_syn, params: {time_limit_s: 120}}
+timeout_s: 600

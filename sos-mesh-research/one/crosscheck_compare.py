@@ -29,9 +29,9 @@ sys.path.insert(0, REPO)
 from research.stats import summarize  # noqa: E402
 
 DEFAULT_METRICS = [
-    "delivery_ratio_P0", "delivery_ratio_P1", "delivery_ratio_P2", "delivery_ratio",
-    "latency_median_P0", "latency_p90_P0", "hop_count_mean", "transmissions",
-    "tx_per_delivered", "tx_per_delivered_P0", "energy_per_node_mean", "buffer_occupancy_mean",
+    "delivery_ratio_p0", "delivery_ratio_p1", "delivery_ratio_p2", "delivery_ratio",
+    "latency_median_s_p0", "latency_p90_s_p0", "hops_mean", "transmissions",
+    "tx_per_delivered", "tx_per_delivered_p0", "energy_mean_per_node", "buffer_occupancy_mean",
 ]
 
 

@@ -9,23 +9,22 @@ Writes  <root>/<experiment>/raw.csv     columns: experiment, config_hash, sweep_
         <root>/<experiment>/runs.csv    one row per run (meta, counts, sanity flags)
         <root>/<experiment>/sanity.txt  sanity-check summary (also printed)
 
-Metric names (spec docs/SOS_MESH_PROTOCOL_V2.md section 7); suffix _P0/_P1/_P2 = per priority, no suffix =
-all priorities:
-    created[_Pk], delivered[_Pk], delivery_ratio[_Pk]
-    latency_median[_Pk], latency_p90[_Pk]          delivered bundles only, seconds; percentile = linear
+Metric names: identical to the Python simulator (sim/mesh/simulator.py Simulation.metrics, spec section 7);
+suffix _p0/_p1/_p2 = per priority, no suffix = all priorities:
+    created[_pk], delivered[_pk], delivery_ratio[_pk]
+    latency_median_s[_pk], latency_p90_s[_pk]      delivered bundles only, seconds; percentile = linear
                                                    interpolation (numpy default); row omitted if none delivered
-    hop_count_mean[_Pk]                            hops of the first delivered copy
-    transmissions                                  completed bundle transmissions, any priority (incl. to gateways)
+    hops_mean, hops_mean_p0                        hops of the first delivered copy
+    transmissions, transmissions_p0                completed bundle transmissions (all / P0 only), incl. to gateways
     tx_per_delivered                               transmissions / delivered
-    tx_per_delivered_P0                            transmissions (all priorities) / delivered P0
-    tx_P0_per_delivered_P0                         P0 transmissions / delivered P0 (the v1 definition)
-    energy_per_node_mean                           mean energy units over non-gateway nodes
+    tx_per_delivered_p0                            P0 transmissions / delivered P0 (same as Python)
+    energy_mean_per_node, energy_max_per_node      energy units over non-gateway nodes
     energy_per_delivered                           total non-gateway energy / delivered
-    network_lifetime_10pct, network_lifetime_50pct time until 10% / 50% of non-gateway nodes are dead;
-                                                   right-censored at the run's end time if not reached
-    dead_fraction                                  fraction of non-gateway nodes dead at the end
+    lifetime_10_s, lifetime_50_s (+ _censored)     time until 10% / 50% of non-gateway nodes are dead;
+                                                   right-censored at the run's end time if not reached (censored = 1)
+    dead_fraction_end                              fraction of non-gateway nodes dead at the end
     buffer_occupancy_mean                          time-averaged bundles in store, mean over non-gateway nodes
-    drops_evicted[_Pk], drops_expired[_Pk], drops_rejected_full[_Pk]   counts by cause (and priority)
+    drops_evicted, drops_expired, drops_rejected_full (+ _p0)   counts by cause
 Ratios with a zero denominator are omitted (no NaN rows), so research/stats.py can be used directly.
 No sweep: sweep_param = none, sweep_value = default (same as the Python simulator).
 
@@ -110,11 +109,14 @@ def mean(values):
 
 
 def compute_metrics(rep: dict) -> dict:
+    """Spec section 7 metrics, with exactly the names the Python simulator uses (sim/mesh/simulator.py
+    Simulation.metrics), so research/stats.py, sim/mesh/analyze.py and crosscheck_compare.py treat both
+    simulators alike. Per-priority suffixes are lower case (_p0, _p1, _p2)."""
     m = {}
     msgs = rep["msg"]
     end_time = fnum(rep["meta"].get("end_time")) or fnum(rep["meta"].get("sim_time")) or 0.0
 
-    def per(prefix_rows, suffix):
+    def per(prefix_rows, suffix, hops_name):
         created = len(prefix_rows)
         deliv = [r for r in prefix_rows if r.get("delivered_time") not in (None, "")]
         m[f"created{suffix}"] = created
@@ -123,36 +125,47 @@ def compute_metrics(rep: dict) -> dict:
             m[f"delivery_ratio{suffix}"] = len(deliv) / created
         lat = [float(r["delivered_time"]) - float(r["created"]) for r in deliv]
         if lat:
-            m[f"latency_median{suffix}"] = percentile(lat, 50)
-            m[f"latency_p90{suffix}"] = percentile(lat, 90)
-            m[f"hop_count_mean{suffix}"] = mean([float(r["hops"]) for r in deliv if r.get("hops") not in (None, "")])
+            m[f"latency_median_s{suffix}"] = percentile(lat, 50)
+            m[f"latency_p90_s{suffix}"] = percentile(lat, 90)
+            hops = [float(r["hops"]) for r in deliv if r.get("hops") not in (None, "")]
+            if hops and hops_name:
+                m[hops_name] = mean(hops)
 
-    per(msgs, "")
+    per(msgs, "", "hops_mean")
     for p in PRIOS:
-        per([r for r in msgs if r.get("priority") == p], f"_{p}")
+        s = p.lower()
+        per([r for r in msgs if r.get("priority") == p], f"_{s}", "hops_mean_p0" if p == "P0" else None)
 
     c = rep["count"]
     tx = c.get("tx_done", 0.0)
     m["transmissions"] = tx
+    m["transmissions_p0"] = c.get("tx_done_P0", 0.0)
     if m["delivered"]:
         m["tx_per_delivered"] = tx / m["delivered"]
-    if m["delivered_P0"]:
-        m["tx_per_delivered_P0"] = tx / m["delivered_P0"]
-        m["tx_P0_per_delivered_P0"] = c.get("tx_done_P0", 0.0) / m["delivered_P0"]
+    if m["delivered_p0"]:
+        # same definition as Python: P0 transmissions per delivered P0
+        m["tx_per_delivered_p0"] = m["transmissions_p0"] / m["delivered_p0"]
 
     nodes = [h for h in rep["host"] if h.get("is_gateway") == "0"]
     energies = [float(h["energy"]) for h in nodes if h.get("energy") not in (None, "")]
     if energies:
-        m["energy_per_node_mean"] = mean(energies)
+        m["energy_mean_per_node"] = mean(energies)
+        m["energy_max_per_node"] = max(energies)
         if m["delivered"]:
             m["energy_per_delivered"] = sum(energies) / m["delivered"]
     if nodes:
         deaths = sorted(float(h["death_time"]) for h in nodes if h.get("death_time") not in (None, ""))
         n = len(nodes)
-        for frac, name in ((0.10, "network_lifetime_10pct"), (0.50, "network_lifetime_50pct")):
+        for frac in (0.10, 0.50):
             k = max(1, math.ceil(frac * n))
-            m[name] = deaths[k - 1] if len(deaths) >= k else end_time
-        m["dead_fraction"] = len(deaths) / n
+            tag = f"lifetime_{int(round(frac * 100))}"
+            if len(deaths) >= k:
+                m[f"{tag}_s"] = deaths[k - 1]
+                m[f"{tag}_censored"] = 0
+            else:
+                m[f"{tag}_s"] = end_time
+                m[f"{tag}_censored"] = 1
+        m["dead_fraction_end"] = len(deaths) / n
         occ = [float(h["occupancy_mean"]) for h in nodes if h.get("occupancy_mean") not in (None, "")]
         if occ:
             m["buffer_occupancy_mean"] = mean(occ)
@@ -161,7 +174,8 @@ def compute_metrics(rep: dict) -> dict:
         tot = 0.0
         for k, p in enumerate(PRIOS):
             v = c.get(f"{cause}_P{k}", 0.0)
-            m[f"drops_{cause}_{p}"] = v
+            if p == "P0":
+                m[f"drops_{cause}_p0"] = v
             tot += v
         m[f"drops_{cause}"] = tot
     return m
@@ -203,7 +217,7 @@ def parse_run(run_dir: str, experiment: str, method_dir: str):
 
     c = rep["count"]
     sanity = {
-        "delivered_le_created": all(metrics[f"delivered{s}"] <= metrics[f"created{s}"] for s in ("", "_P0", "_P1", "_P2")),
+        "delivered_le_created": all(metrics[f"delivered{s}"] <= metrics[f"created{s}"] for s in ("", "_p0", "_p1", "_p2")),
         "msgstats_created_match": (ms.get("created") == metrics["created"]) if "created" in ms else None,
         "msgstats_delivered_match": (ms.get("delivered") == metrics["delivered"]) if "delivered" in ms else None,
         "listener_relayed_eq_tx_done": c.get("listener_relayed") == c.get("tx_done"),

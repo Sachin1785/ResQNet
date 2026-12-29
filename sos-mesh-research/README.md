@@ -210,14 +210,15 @@ writes `results/paper-mesh/one/<experiment>/raw.csv` with columns
 `runs.csv` (one row per run) and `sanity.txt`. `config_hash` = SHA-1 of experiment, method, sweep
 parameter and value and the settings files' contents (12 hex digits; equal for all seeds of one config).
 
-Metric names (spec section 7; `_P0/_P1/_P2` = per priority, no suffix = all):
-`created`, `delivered`, `delivery_ratio`, `latency_median`, `latency_p90` (numpy-style linear percentile;
-rows omitted when nothing was delivered), `hop_count_mean` (first delivered copy), `transmissions`
-(completed bundle transmissions of any priority, including hand-offs to gateways), `tx_per_delivered`,
-`tx_per_delivered_P0` (all transmissions / delivered P0), `tx_P0_per_delivered_P0` (P0 transmissions /
-delivered P0, the v1 definition), `energy_per_node_mean` and `energy_per_delivered` (non-gateway nodes),
-`network_lifetime_10pct`, `network_lifetime_50pct` (right-censored at the end time), `dead_fraction`,
-`buffer_occupancy_mean`, `drops_evicted`, `drops_expired`, `drops_rejected_full` (each also per priority).
+Metric names are identical to the Python simulator's (`sim/mesh/simulator.py`, `Simulation.metrics`), so both
+simulators' `raw.csv` files can be analysed and compared with the same code. Per-priority suffixes are `_p0/_p1/_p2`:
+`created`, `delivered`, `delivery_ratio`, `latency_median_s`, `latency_p90_s` (numpy-style linear percentile; rows
+omitted when nothing was delivered), `hops_mean` and `hops_mean_p0` (first delivered copy), `transmissions` and
+`transmissions_p0` (completed bundle transmissions, including hand-offs to gateways), `tx_per_delivered`,
+`tx_per_delivered_p0` (P0 transmissions / delivered P0), `energy_mean_per_node`, `energy_max_per_node` and
+`energy_per_delivered` (non-gateway nodes), `lifetime_10_s`, `lifetime_50_s` with `_censored` flags (right-censored at
+the end time), `dead_fraction_end`, `buffer_occupancy_mean`, `drops_evicted`, `drops_expired`, `drops_rejected_full`
+(each also `_p0`).
 `research/stats.py` works directly on `raw.csv`.
 
 Crosscheck against the Python simulator:

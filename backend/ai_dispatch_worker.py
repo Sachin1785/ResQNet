@@ -227,7 +227,12 @@ class AIDispatchWorker:
             dist = straight_line_km(people, incidents)
             opn = {i["id"]: open_slots(target_team(i["type"], i["severity"]), i.get("assigned_agencies", [])) for i in incidents}
             with torch.no_grad():
-                return featurize.embeddings(self.neural.gcn, people, incidents, dist, opn), dist
+                # the GCN may be on CUDA (NeuralScorer.try_load); the featurizer builds CPU tensors
+                try:
+                    dev = next(self.neural.gcn.parameters()).device
+                except (AttributeError, StopIteration, TypeError):
+                    dev = "cpu"
+                return featurize.embeddings(self.neural.gcn, people, incidents, dist, opn, device=dev), dist
         except Exception:
             log.exception("embedding failed; dispatching without the neural scorer")
             return None, None

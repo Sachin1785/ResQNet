@@ -167,7 +167,7 @@ model, so differences come from forwarding only.
 | Name | Forwarding rule |
 |---|---|
 | `epidemic` | Send every bundle the peer lacks (TTL still applies). |
-| `flood_hop` | `epidemic` with `ttl = 5` for all priorities (what the old `android-gatt` app did). |
+| `flood_hop` | `epidemic` with `ttl = 5` for all priorities (what the original BLE app on branch `sos` did). |
 | `spray_wait` | Binary spray with `L = 8` for all priorities, then direct delivery to a gateway only. |
 | `prophet` | PRoPHET with the gateway score of 4.1 as delivery predictability; forward if `g_peer > g_self`. Single copy per hand-off is NOT required (standard PRoPHET replicates). |
 | `maxprop` | MaxProp-style: replicate to peer, order transmissions by hop count then estimated delivery cost (1 - gateway score); drop highest-cost first when full. |

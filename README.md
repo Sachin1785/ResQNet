@@ -23,7 +23,7 @@ responders accept, navigate and chat from the field app.
 | `field-responder-ui/` | Next.js PWA for citizens and responders: report (works offline), voice dispatcher, mission view with accept/decline, GPS over Socket.IO, incident chat. |
 | `ml/` | ResQNetMatcher (SigLIP image-claim consistency): data pipeline, training, calibration, evaluation, runtime. Image recapture detection (synthetic moire + FFT/SVM baseline + CNN). Disaster classification and ordinal severity. |
 | `sim/mesh/` | Discrete-time DTN simulator comparing epidemic, spray-and-wait and the ResQNet gossip protocol. |
-| `sos-mesh-app/` | Android SOS Mesh app. `mesh-core` (protocol logic, Kotlin/JVM, tested), `app` (Android shell on `mesh-core`, needs the Android SDK) and `android-gatt` (working BLE GATT gossip app, uploads to the signed mesh endpoints). |
+| `sos-mesh-app/` | Android SOS Mesh app. `mesh-core` (protocol v2 logic, Kotlin/JVM, unit-tested) and `app` (full Android app: BLE GATT transport, foreground service, Room storage, signed gateway upload, field-trial mode with protocol selector and CSV logs; needs the Android SDK). |
 | `sos-mesh-research/` | ONE simulator router (`SosMeshRouter.java`), scenario settings and reports. |
 | `resqnet-visualizer/` | FastAPI simulation stream used by the dashboard's "Sim" mode. |
 | `scripts/`, `loadtest/` | IoT/Pi gateway, mesh gateway simulator, retention job, TS enum generator, load test, e2e runner. |
@@ -101,7 +101,7 @@ This branch combines three lines of work (December 2026):
   on top of `fyp`.
 - `benchmark-eval` (4c70f56, e2b275b, e128bde): normalised scoring, survival decay, road closures, the
   pre-registered allocator evaluation, and the ONE simulator work.
-- `sos` (f3fbc6c): the BLE GATT Android app, now `sos-mesh-app/android-gatt/`.
+- `sos` (f3fbc6c): the BLE GATT Android app. Its transport was ported into `sos-mesh-app/app`, which replaces it; the original stays on tag `pre-merge/sos`.
 
 The original branches are tagged `pre-merge/fyp`, `pre-merge/benchmark-eval` and `pre-merge/sos`.
 

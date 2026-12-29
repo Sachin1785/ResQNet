@@ -55,3 +55,6 @@ field-responder-ui/playwright-report/
 
 # ONE simulator checkout (kept outside the repo)
 sos-mesh-research/sim/
+
+# agent worktrees (local only)
+.claude/worktrees/

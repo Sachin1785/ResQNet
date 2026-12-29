@@ -190,7 +190,10 @@ class EngineBridge:
                 
                 return s
 
-            matches = solve_rounds(unassigned, available, score_fn, neural_scorer=self.neural, gcn_embeddings=None)
+            # The simulator's unit requirements exceed solve_rounds' team slots, and slots are hard since v2,
+            # so match one unit per incident per tick; score_fn already zeroes unit types no longer needed.
+            matches = solve_rounds(unassigned, available, score_fn, neural_scorer=self.neural, gcn_embeddings=None,
+                                   use_slots=False)
             
             # Map matches to dispatch assignments
             for match in matches:

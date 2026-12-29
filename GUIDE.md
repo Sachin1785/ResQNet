@@ -74,8 +74,8 @@ template in section 8.
 | Linux only: `portaudio19-dev` | | PyAudio in the backend (CI installs it) | `sudo apt-get install -y portaudio19-dev` (from CI) |
 | Internet | | OSM map download (osmnx), cloning ONE, package installs | |
 
-Python version note: the root README says "Python 3.13+". `resqnet-module2/pyproject.toml` and its
-`uv.lock` require 3.14, so use 3.14 everywhere. uv chooses an interpreter per project from
+Python version note: `resqnet-module2/pyproject.toml` and its `uv.lock` require 3.14, so use 3.14
+everywhere (the root README says the same). uv chooses an interpreter per project from
 `requires-python`.
 
 Node version note: the root README says "Node 22+", CI uses 22. Use 22.
@@ -127,9 +127,10 @@ In `backend/.env` set at least: `SECRET_KEY` (long random string), `RESQNET_SEED
 seeded accounts' password), and `INTERNAL_EMIT_SECRET` (same value for API and worker, so worker events reach
 the UIs). Leave the external-service keys empty.
 
-Note: `.env.example` sets `RESQNET_SCORER_DOMAIN=mixed`. `train.py` only ever validates the domains `road`
-and `knn`, and the worker's own default is `knn`. With `mixed` the live worker never loads the neural scorer.
-That does not affect any test or experiment. Mention it in the report; do not change it.
+Note: `RESQNET_SCORER_DOMAIN` (`.env.example`: `knn`) must be a domain that `train.py` validated, i.e. one
+listed in `resqnet-module2/weights/manifest.json` under `domains` (`road` or `knn`). Otherwise the worker
+logs `neural_scorer: DISABLED` and dispatches with the classical scorer. That is expected while no domain passes
+the gate, and it does not affect any test or experiment.
 
 **Verify:**
 ```bash
@@ -785,7 +786,7 @@ Runtime estimates (`sos-mesh-research/README.md` section 4, "estimates only, not
 | Experiment | Runs | Per run | Total, 1 job |
 |---|---|---|---|
 | crosscheck | 160 | 5-30 s | 15-80 min |
-| each sweep | 320-400 in the README table (now 400: 8 protocols x 50) | 5-60 s (480 nodes slowest) | 0.5-4 h (written for the old 320-400 runs; expect the upper end) |
+| each sweep | 400 (8 protocols x 5 values x 10 seeds) | 5-60 s (480 nodes slowest) | 0.5-4 h |
 | helsinki | 80 | 1-5 min | 1.5-7 h |
 | mumbai | 80 | 2-10 min | 3-13 h |
 | ablation_crosscheck / ablation_helsinki | 180 / 90 | as crosscheck / helsinki | 15-90 min / 1.5-8 h |
@@ -1127,3 +1128,34 @@ step that was skipped and why.
 **Docker**
 - The images have never been built. The first `docker compose up --build` may fail on Dockerfile details;
   report them. OSRM routing is optional (profile `routing`, see `docs/DEPLOYMENT.md`).
+
+---
+
+## 10. Caveats to carry into the report (interpretation, not bugs to fix)
+
+These came out of the code reviews. Do not "fix" them. Report the numbers that let the user address them.
+
+**Allocation paper**
+- J is partly built from the same pair score ResQNet optimises. Report `slot_fill`, `unserved_critical`,
+  `dist_mean` and `opt_gap_pct` next to J. Holm correction runs within the confirmatory family (these five
+  metrics), separately from the exploratory ones (`family` column in `tests.csv`).
+- The neural gate is hard to pass. If `resqnet_neural` is skipped, the `neural` experiment still reports
+  `resqnet_neural_ungated` (meta `neural_gate_passed`). Report it as the ungated checkpoint, not as a
+  validated scorer.
+- `legacy_v1_neural` approximates v1; it is not an exact v1 reproduction. The frozen v1 numbers are only in
+  `results/v1-preregistered/`.
+- `scaling` runtimes compare implementations (Python loops vs HiGHS), not algorithms.
+- In `sensitivity_weights`, the W_DIST = W_ROLE = 0 corner makes every pair score equal. Note how methods
+  behave there instead of excluding it.
+
+**Mesh paper**
+- Latency: use the censoring-aware metrics (6.1.6) as the headline latency.
+- `sensitivity_p0_awake` vs `main` shows how much of each protocol's energy comes from the shared "P0
+  carriers stay awake" rule. Report the energy columns of both side by side.
+- Python vs ONE differ in documented details (`sos-mesh-research/README.md` deviations 14-16, section 9):
+  ACK merge timing, link turn-taking, MaxProp path rule, counting of refused transfers. Agreement claims rest
+  on TOST equivalence and Kendall tau (6.2.7), not on CI overlap.
+- Baselines are simplified for a single "any gateway" destination (MaxProp without meeting-probability
+  vectors, PRoPHET with the spec's score parameters).
+- `lifetime_10_s` is right-censored in most 1 h runs (`lifetime_10_censored`). Report the censored fraction;
+  Wilcoxon on it is mostly ties.

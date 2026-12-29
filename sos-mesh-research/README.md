@@ -185,7 +185,7 @@ extent in metres (the placeholder is 10000, 10000; ONE refuses a map larger than
 | Experiment | Runs | Estimated time per run | Estimated total, 1 job |
 |---|---|---|---|
 | crosscheck | 160 | 5-30 s | 15-80 min |
-| each sweep | 320-400 | 5-60 s (480 nodes is the slowest) | 0.5-4 h |
+| each sweep | 400 | 5-60 s (480 nodes is the slowest) | 0.5-4 h |
 | helsinki | 80 | 1-5 min | 1.5-7 h |
 | mumbai | 80 | 2-10 min (depends on map size) | 3-13 h |
 | ablation_crosscheck / ablation_helsinki | 180 / 90 | as crosscheck / helsinki | 15-90 min / 1.5-8 h |

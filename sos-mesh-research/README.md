@@ -241,6 +241,14 @@ uv run --project research python sos-mesh-research/one/crosscheck_compare.py \
 gives per method and metric: both means with 95% bootstrap CIs, ONE - Python difference, whether the
 CIs overlap and a Mann-Whitney U p-value, as `compare.csv`, `compare.md`, `compare.tex`.
 
+CI overlap and a non-significant Mann-Whitney test do not show agreement. The claims for the paper are:
+- **Equivalence (TOST):** Welch two one-sided tests within a margin fixed in advance: +-0.05 absolute for
+  ratio metrics, +-10% of the Python mean otherwise. Set them with `--abs-margin` and `--rel-margin`
+  *before* looking at the results, and report the margin.
+- **Ranking agreement:** Kendall's tau between the two simulators' method orderings per metric
+  (`ranking.csv`). This supports "the simulators rank the protocols the same way" even where levels
+  differ.
+
 ---
 
 ## 6. Crosscheck configuration (must equal the Python simulator's)

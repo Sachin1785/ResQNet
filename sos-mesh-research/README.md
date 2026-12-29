@@ -29,7 +29,7 @@ are built on one shared base class, `GatewayAnycastRouter`, and differ only in t
 | `prophet` | `AnycastProphetRouter` | replicate iff g_peer > g_self (gateway score of spec 4.1) |
 | `maxprop` | `AnycastMaxPropRouter` | replicate; order by hop count, then age; drop highest hop count first |
 | `direct` | `AnycastDirectDeliveryRouter` | never (origin hands to a gateway only) |
-| `gossip_v1` | `GossipV1Router` | v1 rules: priority TTL/probability, density and battery factors, P2 burst |
+| `gossip_v1` | `GossipV1Router` | v1 rules: priority TTL/probability redrawn every tick, density (P0 too) and battery factors, P2 burst |
 | `resqnet` | `ResQNetGossipRouter` | spec 4.1-4.7: roles, burst rule, copy budget (spray and focus), probability, priority buffer |
 | `resqnet_no_<switch>` | `ResQNetGossipRouter` | one ablation switch of spec 6.1 off |
 
@@ -44,8 +44,12 @@ Shared by all of them (`GatewayAnycastRouter`):
 - **ACKs (spec 4.2 step 2).** At contact start, each side takes up to 256 most recent delivered ids from the
   other and deletes those bundles. Switch: `acks` (applies to every protocol).
 - **Store.** Count-based capacity (`bufferCapacity`, 200 bundles), lifetime expiry per priority, drop causes
-  `evicted`, `expired`, `rejected_full`. Baselines drop the oldest bundle (`created_at`); `maxprop` drops the
-  highest hop count; `resqnet` uses the priority buffer of spec 4.6.
+  `evicted`, `expired`, `rejected_full`. Baselines drop the oldest bundle (`created_at`) among the stored ones
+  and the incoming one (an incoming bundle older than everything stored is refused, as in the Python
+  simulator); `maxprop` drops the highest hop count the same way; `resqnet` uses the priority buffer of spec 4.6.
+- **Send order.** Baselines send oldest first (`GatewayAnycast.priorityOrder = false`, as the Python
+  simulator); `resqnet` and `gossip_v1` always send P0 first, then oldest (spec 4.2 step 4); `maxprop` by
+  hop count, then oldest.
 - **Gateway score (spec 4.1)**, tracked for every protocol (used by `prophet`, `maxprop` ordering,
   `resqnet` focus phase). A gateway's score is always 1.0.
 - **Wake schedule (spec 4.7)**, shared by every protocol. Switch: `dutyCycle`.
@@ -128,7 +132,7 @@ sos-mesh-research/
 ```
 
 Java packages follow ONE's: `routing`, `input`, `report` (ONE instantiates `Group.router = X` as
-`routing.X`, `Events1.class = X` as `input.X`, `Report.Report2 = X` as `report.X`).
+`routing.X`, `Events1.class = X` as `input.X`, `Report.report2 = X` as `report.X`).
 
 ---
 
@@ -206,7 +210,7 @@ python sos-mesh-research/one/parse_reports.py --experiments crosscheck
 
 writes `results/paper-mesh/one/<experiment>/raw.csv` with columns
 `experiment, config_hash, sweep_param, sweep_value, seed, method, metric, value` (no sweep:
-`sweep_param = none`, `sweep_value = default`), plus `latencies.csv` (one row per delivered bundle),
+`sweep_param = none`, `sweep_value = default`), plus `latencies.csv` (one row per created bundle, same columns as the Python simulator's),
 `runs.csv` (one row per run) and `sanity.txt`. `config_hash` = SHA-1 of experiment, method, sweep
 parameter and value and the settings files' contents (12 hex digits; equal for all seeds of one config).
 
@@ -217,8 +221,9 @@ omitted when nothing was delivered), `hops_mean` and `hops_mean_p0` (first deliv
 `transmissions_p0` (completed bundle transmissions, including hand-offs to gateways), `tx_per_delivered`,
 `tx_per_delivered_p0` (P0 transmissions / delivered P0), `energy_mean_per_node`, `energy_max_per_node` and
 `energy_per_delivered` (non-gateway nodes), `lifetime_10_s`, `lifetime_50_s` with `_censored` flags (right-censored at
-the end time), `dead_fraction_end`, `buffer_occupancy_mean`, `drops_evicted`, `drops_expired`, `drops_rejected_full`
-(each also `_p0`).
+the end time), `dead_fraction_end`, `battery_mean_end`, `buffer_occupancy_mean`, `buffer_occupancy_frac`,
+`drops_evicted`, `drops_expired`, `drops_rejected_full` (each also `_p0`), `ack_removed`, and `latency_mean_s[_pk]`.
+Python-only: `duplicate_deliveries`, `drops_dead`, `origin_dead`, `contacts`, `contact_duration_mean_s`, `hellos`.
 `research/stats.py` works directly on `raw.csv`.
 
 Crosscheck against the Python simulator:

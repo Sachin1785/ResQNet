@@ -5,15 +5,16 @@
 Reads   <root>/<experiment>/runs/<method>/run<NNN>/*_ResQNetReport.txt (+ *_MessageStatsReport.txt)
 Writes  <root>/<experiment>/raw.csv     columns: experiment, config_hash, sweep_param, sweep_value, seed,
                                                  method, metric, value
-        <root>/<experiment>/latencies.csv  one row per delivered bundle (latency in s, hops)
+        <root>/<experiment>/latencies.csv  one row per created bundle, same columns as the Python simulator's
+                                           (created_s, delivered_s, latency_s, hops; empty if undelivered)
         <root>/<experiment>/runs.csv    one row per run (meta, counts, sanity flags)
         <root>/<experiment>/sanity.txt  sanity-check summary (also printed)
 
 Metric names: identical to the Python simulator (sim/mesh/simulator.py Simulation.metrics, spec section 7);
 suffix _p0/_p1/_p2 = per priority, no suffix = all priorities:
     created[_pk], delivered[_pk], delivery_ratio[_pk]
-    latency_median_s[_pk], latency_p90_s[_pk]      delivered bundles only, seconds; percentile = linear
-                                                   interpolation (numpy default); row omitted if none delivered
+    latency_median_s[_pk], latency_p90_s[_pk],     delivered bundles only, seconds; percentile = linear
+    latency_mean_s[_pk]                            interpolation (numpy default); row omitted if none delivered
     hops_mean, hops_mean_p0                        hops of the first delivered copy
     transmissions, transmissions_p0                completed bundle transmissions (all / P0 only), incl. to gateways
     tx_per_delivered                               transmissions / delivered
@@ -23,8 +24,13 @@ suffix _p0/_p1/_p2 = per priority, no suffix = all priorities:
     lifetime_10_s, lifetime_50_s (+ _censored)     time until 10% / 50% of non-gateway nodes are dead;
                                                    right-censored at the run's end time if not reached (censored = 1)
     dead_fraction_end                              fraction of non-gateway nodes dead at the end
-    buffer_occupancy_mean                          time-averaged bundles in store, mean over non-gateway nodes
+    battery_mean_end                               mean battery of non-gateway nodes at the end
+    buffer_occupancy_mean, buffer_occupancy_frac   time-averaged bundles in store, mean over non-gateway nodes
+                                                   (and as a fraction of the store capacity)
     drops_evicted, drops_expired, drops_rejected_full (+ _p0)   counts by cause
+    ack_removed                                    bundles deleted because an ACK said they were delivered
+Python-only metrics (not computable from ONE reports): duplicate_deliveries, drops_dead, origin_dead,
+contacts, contact_duration_mean_s, hellos, wall_time_s.
 Ratios with a zero denominator are omitted (no NaN rows), so research/stats.py can be used directly.
 No sweep: sweep_param = none, sweep_value = default (same as the Python simulator).
 
@@ -48,8 +54,10 @@ PRIOS = ("P0", "P1", "P2")
 RAW_COLUMNS = ["experiment", "config_hash", "sweep_param", "sweep_value", "seed", "method", "metric", "value"]
 NO_SWEEP_PARAM = "none"     # same convention as the Python simulator
 NO_SWEEP_VALUE = "default"
+# Same columns as sim/mesh/run_experiments.py LAT_COLUMNS, one row per created bundle (sim/mesh/analyze.py
+# reads latency_s and counts undelivered rows in the CDF denominator).
 LAT_COLUMNS = ["experiment", "config_hash", "sweep_param", "sweep_value", "seed", "method", "msg_id", "priority",
-               "created", "latency", "hops"]
+               "created_s", "delivered_s", "latency_s", "hops"]
 
 
 # ----------------------------------------------------------------------------------------- reading
@@ -127,6 +135,7 @@ def compute_metrics(rep: dict) -> dict:
         if lat:
             m[f"latency_median_s{suffix}"] = percentile(lat, 50)
             m[f"latency_p90_s{suffix}"] = percentile(lat, 90)
+            m[f"latency_mean_s{suffix}"] = mean(lat)
             hops = [float(r["hops"]) for r in deliv if r.get("hops") not in (None, "")]
             if hops and hops_name:
                 m[hops_name] = mean(hops)
@@ -166,9 +175,15 @@ def compute_metrics(rep: dict) -> dict:
                 m[f"{tag}_s"] = end_time
                 m[f"{tag}_censored"] = 1
         m["dead_fraction_end"] = len(deaths) / n
+        bat = [float(h["battery_end"]) for h in nodes if h.get("battery_end") not in (None, "")]
+        if bat:
+            m["battery_mean_end"] = mean([max(0.0, b) for b in bat])
         occ = [float(h["occupancy_mean"]) for h in nodes if h.get("occupancy_mean") not in (None, "")]
         if occ:
             m["buffer_occupancy_mean"] = mean(occ)
+            cap = c.get("buffer_capacity", 0.0)
+            if cap and cap > 0:
+                m["buffer_occupancy_frac"] = m["buffer_occupancy_mean"] / cap
 
     for cause in ("evicted", "expired", "rejected_full"):
         tot = 0.0
@@ -178,6 +193,7 @@ def compute_metrics(rep: dict) -> dict:
                 m[f"drops_{cause}_p0"] = v
             tot += v
         m[f"drops_{cause}"] = tot
+    m["ack_removed"] = c.get("ack_removed", 0.0)
     return m
 
 
@@ -234,10 +250,15 @@ def parse_run(run_dir: str, experiment: str, method_dir: str):
     rows = [{"experiment": experiment, "config_hash": chash, "sweep_param": sweep_param, "sweep_value": sweep_value,
              "seed": seed, "method": method, "metric": k, "value": v}
             for k, v in metrics.items() if v is not None and not (isinstance(v, float) and math.isnan(v))]
-    lats = [{"experiment": experiment, "config_hash": chash, "sweep_param": sweep_param, "sweep_value": sweep_value,
-             "seed": seed, "method": method, "msg_id": r["msg_id"], "priority": r["priority"], "created": r["created"],
-             "latency": float(r["delivered_time"]) - float(r["created"]), "hops": r.get("hops", "")}
-            for r in rep["msg"] if r.get("delivered_time") not in (None, "")]
+    lats = []
+    for r in rep["msg"]:
+        done = r.get("delivered_time") not in (None, "")
+        lats.append({"experiment": experiment, "config_hash": chash, "sweep_param": sweep_param,
+                     "sweep_value": sweep_value, "seed": seed, "method": method, "msg_id": r["msg_id"],
+                     "priority": r["priority"], "created_s": r["created"],
+                     "delivered_s": r["delivered_time"] if done else "",
+                     "latency_s": float(r["delivered_time"]) - float(r["created"]) if done else "",
+                     "hops": r.get("hops", "") if done else ""})
     return (run, rows, lats), None
 
 

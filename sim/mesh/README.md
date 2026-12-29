@@ -245,7 +245,7 @@ or the swept parameter. Such runs go to `<experiment>-field/`.
 | Radio | unit disc, range 60 m, 1 bundle/s per link (ONE: 1 kB messages, `transmitSpeed = 1k`) |
 | Time | 3600 s, 1 s steps (ONE: `Scenario.updateInterval = 1.0`) |
 | Traffic | 60 messages at uniform integer times in [0, 1800) s, origin uniform among the 116 walkers, priority P0/P1/P2 with probability 0.5/0.3/0.2, destination = any gateway |
-| Store | 200 bundles (ONE: `bufferSize = 200k` with 1 kB messages) |
+| Store | 200 bundles (ONE: `GatewayAnycast.bufferCapacity = 200`, a bundle count; byte buffer unlimited) |
 | Protocol | spec defaults, all switches on (duty cycle: 10 s period, 30%, random per-node phase) |
 | Battery | U(0.2, 1.0), capacity 400 units, spec 7 energy model |
 | Methods | epidemic, spray_wait (binary, L = 8), prophet, maxprop, direct, resqnet |

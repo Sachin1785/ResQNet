@@ -20,6 +20,8 @@ package routing;
 import core.Message;
 import core.Settings;
 
+import java.util.Comparator;
+
 public class ResQNetGossipRouter extends GatewayAnycastRouter {
 
     protected boolean priorities;
@@ -28,6 +30,12 @@ public class ResQNetGossipRouter extends GatewayAnycastRouter {
     protected boolean priorityBuffer;
     protected boolean batteryRoles;
     protected boolean adaptiveDensity;
+    /**
+     * gossip_v1 forwarding draw (set by GossipV1Router): redrawn whenever the bundle is considered (every
+     * tick), and the density factor applies to P0 too, as the v1 GossipEngine and the Python simulator's
+     * gossip_v1. false (resqnet, spec 4.5): drawn once per bundle per contact, P0 exempt from density.
+     */
+    protected boolean v1Draws = false;
 
     public ResQNetGossipRouter(Settings s) {
         super(s);
@@ -50,6 +58,7 @@ public class ResQNetGossipRouter extends GatewayAnycastRouter {
         priorityBuffer = r.priorityBuffer;
         batteryRoles = r.batteryRoles;
         adaptiveDensity = r.adaptiveDensity;
+        v1Draws = r.v1Draws;
         applySwitches();
     }
 
@@ -61,6 +70,12 @@ public class ResQNetGossipRouter extends GatewayAnycastRouter {
     @Override
     public MessageRouter replicate() {
         return new ResQNetGossipRouter(this);
+    }
+
+    /** Spec 4.2 step 4: highest (real) priority first, then oldest created_at, whatever priorityOrder says. */
+    @Override
+    protected Comparator<Message> sendOrder() {
+        return priorityThenOldest();
     }
 
     /**
@@ -117,19 +132,23 @@ public class ResQNetGossipRouter extends GatewayAnycastRouter {
         return null;
     }
 
-    /** Spec 4.5, drawn once per bundle per contact. */
+    /** Spec 4.5, drawn once per bundle per contact (gossip_v1: redrawn every time, see v1Draws). */
     private boolean draw(Message m, GatewayAnycastRouter peer, ContactState cs, int p, int real) {
-        Boolean d = cs.draws.get(m.getId());
-        if (d != null) {
-            return d;
+        if (!v1Draws) {
+            Boolean d = cs.draws.get(m.getId());
+            if (d != null) {
+                return d;
+            }
         }
         double prob = cfg.baseForwardP[p];
-        if (adaptiveDensity && real != 0) {
+        if (adaptiveDensity && (v1Draws || real != 0)) {
             prob *= Math.min(1.0, cfg.densityKnee / (double) Math.max(1, neighbourCount()));
         }
         prob *= 0.3 + 0.7 * peer.battery();
         boolean ok = rng.nextDouble() < prob;
-        cs.draws.put(m.getId(), ok);
+        if (!v1Draws) {
+            cs.draws.put(m.getId(), ok);
+        }
         return ok;
     }
 }

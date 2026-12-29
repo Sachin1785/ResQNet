@@ -62,9 +62,9 @@ public abstract class GatewayAnycastRouter extends ActiveRouter {
     public static final int NPRIO = 3;
 
     /** Buffer eviction policies. */
-    public static final int BUF_FIFO = 0;     // evict oldest created_at regardless of priority, always admit
+    public static final int BUF_FIFO = 0;     // drop the oldest created_at among stored + incoming (incoming oldest: reject)
     public static final int BUF_PRIORITY = 1; // spec 4.6
-    public static final int BUF_MAXPROP = 2;  // evict highest hop count (highest cost), ties oldest
+    public static final int BUF_MAXPROP = 2;  // drop highest hop count (highest cost), ties oldest; may reject incoming
 
     /** Transfer kinds (sender-side bookkeeping). */
     protected static final int T_GATEWAY = 0;
@@ -122,7 +122,7 @@ public abstract class GatewayAnycastRouter extends ActiveRouter {
         boolean acks = true;
         boolean dutyCycle = true;
         boolean perLinkTransfers = false;
-        boolean priorityOrder = true; // send order: priority then oldest (false: oldest first)
+        boolean priorityOrder = false; // baselines' send order: false = oldest first (Python), true = priority then oldest
         double[] priorityMix = {0.5, 0.3, 0.2};
         long seed = 0;
         Set<String> gatewayGroups = new HashSet<String>();
@@ -397,20 +397,31 @@ public abstract class GatewayAnycastRouter extends ActiveRouter {
      */
     protected abstract Transfer plan(Message m, GatewayAnycastRouter peer, ContactState cs, double now);
 
-    /** Send order for this node's store. */
+    /**
+     * Send order for this node's store. Baselines: oldest created_at first (as in the Python simulator),
+     * or priority first with priorityOrder = true. ResQNetGossipRouter (and GossipV1Router) override this
+     * with the spec 4.2 step 4 order; AnycastMaxPropRouter with its hop-count order.
+     */
     protected Comparator<Message> sendOrder() {
-        if (cfg.priorityOrder) {
-            return new Comparator<Message>() {
-                public int compare(Message a, Message b) {
-                    int c = Integer.compare(priorityOf(a), priorityOf(b));
-                    if (c != 0) {
-                        return c;
-                    }
-                    c = Double.compare(a.getCreationTime(), b.getCreationTime());
-                    return c != 0 ? c : a.getId().compareTo(b.getId());
+        return cfg.priorityOrder ? priorityThenOldest() : oldestFirst();
+    }
+
+    /** Real priority (P0 first), then oldest created_at, then id. */
+    protected static Comparator<Message> priorityThenOldest() {
+        return new Comparator<Message>() {
+            public int compare(Message a, Message b) {
+                int c = Integer.compare(priorityOf(a), priorityOf(b));
+                if (c != 0) {
+                    return c;
                 }
-            };
-        }
+                c = Double.compare(a.getCreationTime(), b.getCreationTime());
+                return c != 0 ? c : a.getId().compareTo(b.getId());
+            }
+        };
+    }
+
+    /** Oldest created_at first, then id. */
+    protected static Comparator<Message> oldestFirst() {
         return new Comparator<Message>() {
             public int compare(Message a, Message b) {
                 int c = Double.compare(a.getCreationTime(), b.getCreationTime());
@@ -709,6 +720,10 @@ public abstract class GatewayAnycastRouter extends ActiveRouter {
             if (best == null || priorityOf(best) < priorityOf(incoming)) {
                 return null;
             }
+        } else if (best == null || worseThan(incoming, best)) {
+            // drop-oldest / MaxProp drop over stored + incoming, as the Python simulator: if the incoming
+            // bundle is itself the one to drop, it is rejected and nothing is evicted
+            return null;
         }
         return best;
     }
@@ -963,9 +978,23 @@ public abstract class GatewayAnycastRouter extends ActiveRouter {
         return (r instanceof GatewayAnycastRouter) ? (GatewayAnycastRouter) r : null;
     }
 
-    /** Neighbour count for the density factor (all current contacts, awake or not). */
+    /**
+     * Neighbour count for the density factor: current contacts with live nodes, awake or not (as the
+     * Python simulator, which counts alive nodes in range). Dead nodes keep their ONE radio interface and
+     * connections, so they are excluded here.
+     */
     protected int neighbourCount() {
-        return getConnections().size();
+        int n = 0;
+        for (Connection c : getConnections()) {
+            if (!c.isUp()) {
+                continue;
+            }
+            GatewayAnycastRouter p = peerRouter(c.getOtherNode(getHost()));
+            if (p == null || !p.isDead()) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** Spec 4.2 steps 1-3, run once per contact when both sides can exchange. */
@@ -998,8 +1027,10 @@ public abstract class GatewayAnycastRouter extends ActiveRouter {
         if (peer.hasMessage(id) || peer.isIncomingMessage(id)) {
             return false; // in the peer's offer summary
         }
-        if (peer.gateway && peer.delivered.contains(id)) {
-            return false; // the gateway already uploaded it (its store/offer includes recent uploads)
+        if (peer.delivered.contains(id)) {
+            // the peer knows it delivered (a gateway: it uploaded it). Same check as the Python simulator
+            // (peer's delivered set); without it ONE would try, get DENIED_OLD and charge TX energy.
+            return false;
         }
         return true;
     }

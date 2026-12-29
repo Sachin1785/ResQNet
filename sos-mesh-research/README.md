@@ -345,6 +345,16 @@ ONE-specific modelling choices, and differences from the Python simulator's cros
     always on reachable map points), not fixed coordinates.
 13. **Priority of messages from ONE's standard `MessageEventGenerator`** (not used in the experiments) is a
     deterministic hash of the id with `GatewayAnycast.priorityMix`.
+14. **ACK merge once per contact.** Delivered ids are merged at Hello only (plus the sender learning its own
+    gateway hand-off, item 5). The Python simulator repeats the merge during a contact whenever either side
+    learnt new ids, so in long contacts Python spreads ACKs slightly faster. Same rule for every protocol
+    within each simulator.
+15. **Link turn-taking.** A transfer started by A at tick t is finalised in A's update at t+1, after which A
+    can start the next one before B's update sees the link free; so a side with a backlog tends to keep the
+    link until it runs out, instead of the strict per-second alternation of the Python simulator. Same for
+    every protocol; it can shift per-direction latency in the crosscheck.
+16. **MaxProp path rule.** `AnycastMaxPropRouter` never sends a bundle back to a node on its path; the Python
+    simulator does not track paths (it only skips peers that hold the bundle). Differs only after evictions.
 
 ---
 

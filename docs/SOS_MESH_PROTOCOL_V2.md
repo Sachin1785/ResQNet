@@ -254,7 +254,7 @@ class PriorityBuffer(cfg: ProtocolConfig) {           // 4.6, used by stores
 One row per event, columns:
 `ts_ms, node, event, peer, msg_id, priority, bytes, rssi, battery, protocol, detail`
 with `event` in `created, contact_start, contact_end, hello, sent, received, rejected, evicted, expired,
-uploaded, server_ack, ack_merged, battery`. `scripts/analyze_field_logs.py` (sim/mesh) turns a folder of
+uploaded, server_ack, ack_merged, battery`. `sim/mesh/analyze_field_logs.py` turns a folder of
 these files into the section 7 metrics plus contact-duration, inter-contact-time, RSSI and throughput
 distributions that the simulators can use as parameters.
 

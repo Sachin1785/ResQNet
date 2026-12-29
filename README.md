@@ -31,7 +31,7 @@ responders accept, navigate and chat from the field app.
 
 ## Quick start (local, no Docker)
 
-Prerequisites: Python 3.13+ with [uv](https://docs.astral.sh/uv/), Node 22+.
+Prerequisites: Python 3.14 (resqnet-module2's lock requires it) with [uv](https://docs.astral.sh/uv/), Node 22+.
 
 ```bash
 # 1. API (creates the DB and prints one-time passwords for the seeded accounts)
@@ -66,7 +66,7 @@ cd sos-mesh-app && ./gradlew :mesh-core:test
 bash scripts/run_e2e.sh                # PWA offline report e2e (Playwright)
 ```
 
-CI runs all of these on every push (`.github/workflows/ci.yml`).
+CI runs all of these on pushes to `main` and on pull requests (`.github/workflows/ci.yml`).
 
 ## Key design decisions
 

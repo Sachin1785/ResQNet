@@ -302,6 +302,8 @@ Quick runtime checks after the first run: the `meta,seed` row equals the expecte
 
 ## 9. Deviations from SOS_MESH_PROTOCOL_V2
 
+> **Transmission counting differs from the Python simulator.** Python counts a transfer the receiver refuses because its store is full as a transmission (the bytes were sent). Here ONE refuses before the transfer starts, so it is not counted, though the sender is still charged TX energy. The two counts differ only when stores fill up. That never happens in `crosscheck` (60 messages, 200-bundle stores), but it does in the `buffer` sweep and in congestion scenarios. Take this into account before comparing `transmissions` across simulators there.
+
 ONE-specific modelling choices, and differences from the Python simulator's crosscheck model:
 
 1. **Link model.** A ONE connection carries one transfer at a time and both directions share it; who sends

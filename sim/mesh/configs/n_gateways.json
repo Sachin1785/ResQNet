@@ -1,0 +1,17 @@
+{
+  "name": "n_gateways",
+  "description": "Number of stationary gateways (1 = single uplink).",
+  "seeds": 20,
+  "base": {},
+  "methods": "all",
+  "sweep": {
+    "param": "n_gateways",
+    "values": [
+      1,
+      2,
+      4,
+      8,
+      16
+    ]
+  }
+}

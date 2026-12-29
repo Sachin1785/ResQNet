@@ -1,0 +1,14 @@
+{
+  "name": "lifetime",
+  "description": "12 h with continuous traffic: battery depletion, node death and network lifetime.",
+  "seeds": 20,
+  "base": {
+    "duration": 43200,
+    "n_messages": 360,
+    "gen_window": [
+      0.0,
+      1.0
+    ]
+  },
+  "methods": "all"
+}

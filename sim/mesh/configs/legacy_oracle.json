@@ -1,0 +1,45 @@
+{
+  "name": "legacy_oracle",
+  "description": "v1-like settings (unlimited store and link, no lifetime) with and without the v1 oracle; shows how much the oracle and gossip-only ACKs changed the v1 comparison. Exact v1 numbers: run_experiments --legacy.",
+  "seeds": 30,
+  "base": {
+    "buffer_capacity": 0,
+    "link_capacity": 0,
+    "battery_init": [
+      0.15,
+      1.0
+    ],
+    "lifetime_s": {
+      "P0": 1000000000,
+      "P1": 1000000000,
+      "P2": 1000000000
+    }
+  },
+  "methods": [
+    {
+      "name": "epidemic-oracle",
+      "protocol": "epidemic",
+      "config": {
+        "legacy_oracle": true
+      }
+    },
+    {
+      "name": "spray_wait-oracle",
+      "protocol": "spray_wait",
+      "config": {
+        "legacy_oracle": true
+      }
+    },
+    {
+      "name": "gossip_v1-oracle",
+      "protocol": "gossip_v1",
+      "config": {
+        "legacy_oracle": true
+      }
+    },
+    "epidemic",
+    "spray_wait",
+    "gossip_v1",
+    "resqnet"
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "name": "congestion",
+  "description": "High load and small store (where priority handling matters); baselines also run with priority order and the priority buffer (+prio) as a fairness check.",
+  "seeds": 30,
+  "base": {
+    "n_messages": 600,
+    "gen_window": [
+      0.0,
+      0.25
+    ],
+    "buffer_capacity": 20,
+    "priority_mix": [
+      0.2,
+      0.3,
+      0.5
+    ]
+  },
+  "methods": [
+    "epidemic",
+    "flood_hop",
+    "spray_wait",
+    "prophet",
+    "maxprop",
+    "direct",
+    "gossip_v1",
+    "resqnet",
+    {
+      "name": "epidemic+prio",
+      "protocol": "epidemic",
+      "config": {
+        "priority_aware_baselines": true
+      }
+    },
+    {
+      "name": "flood_hop+prio",
+      "protocol": "flood_hop",
+      "config": {
+        "priority_aware_baselines": true
+      }
+    },
+    {
+      "name": "spray_wait+prio",
+      "protocol": "spray_wait",
+      "config": {
+        "priority_aware_baselines": true
+      }
+    },
+    {
+      "name": "prophet+prio",
+      "protocol": "prophet",
+      "config": {
+        "priority_aware_baselines": true
+      }
+    },
+    {
+      "name": "maxprop+prio",
+      "protocol": "maxprop",
+      "config": {
+        "priority_aware_baselines": true
+      }
+    },
+    {
+      "name": "direct+prio",
+      "protocol": "direct",
+      "config": {
+        "priority_aware_baselines": true
+      }
+    }
+  ],
+  "record_latencies": true
+}

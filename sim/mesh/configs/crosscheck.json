@@ -1,0 +1,64 @@
+{
+  "name": "crosscheck",
+  "description": "Scenario replicated in the ONE simulator (sos-mesh-research/one). Every parameter is pinned so --field-params cannot change it.",
+  "seeds": 20,
+  "base": {
+    "n_nodes": 120,
+    "n_gateways": 4,
+    "width": 2000.0,
+    "height": 2000.0,
+    "mobility": "rwp",
+    "speed": [
+      0.5,
+      1.6
+    ],
+    "pause": [
+      0.0,
+      0.0
+    ],
+    "ble_range": 60.0,
+    "link_capacity": 1.0,
+    "node_capacity": 0.0,
+    "gateway_mobility": "stationary",
+    "gateway_positions": [
+      [
+        500.0,
+        500.0
+      ],
+      [
+        1500.0,
+        500.0
+      ],
+      [
+        500.0,
+        1500.0
+      ],
+      [
+        1500.0,
+        1500.0
+      ]
+    ],
+    "gateway_powered": true,
+    "duration": 3600,
+    "n_messages": 60,
+    "gen_window": [
+      0.0,
+      0.5
+    ],
+    "priority_mix": [
+      0.5,
+      0.3,
+      0.2
+    ],
+    "buffer_capacity": 200
+  },
+  "methods": [
+    "epidemic",
+    "spray_wait",
+    "prophet",
+    "maxprop",
+    "direct",
+    "resqnet"
+  ],
+  "record_latencies": true
+}

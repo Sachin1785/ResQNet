@@ -1,0 +1,14 @@
+{
+  "name": "mobility",
+  "description": "Random waypoint vs shortest-path movement on the Mumbai street map (sim/maps/mumbai.wkt).",
+  "seeds": 20,
+  "base": {},
+  "methods": "all",
+  "sweep": {
+    "param": "mobility",
+    "values": [
+      "rwp",
+      "map"
+    ]
+  }
+}

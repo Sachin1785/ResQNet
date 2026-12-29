@@ -1,0 +1,17 @@
+{
+  "name": "message_load",
+  "description": "Messages created in the first half hour of 1 h.",
+  "seeds": 20,
+  "base": {},
+  "methods": "all",
+  "sweep": {
+    "param": "n_messages",
+    "values": [
+      30,
+      60,
+      120,
+      240,
+      480
+    ]
+  }
+}

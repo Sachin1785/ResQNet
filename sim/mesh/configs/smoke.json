@@ -1,0 +1,15 @@
+{
+  "name": "smoke",
+  "description": "Tiny end-to-end check of every protocol (minutes).",
+  "seeds": 3,
+  "base": {
+    "n_nodes": 40,
+    "width": 600,
+    "height": 600,
+    "duration": 600,
+    "n_messages": 20,
+    "n_gateways": 2
+  },
+  "methods": "all",
+  "record_latencies": true
+}

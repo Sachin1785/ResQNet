@@ -1,0 +1,9 @@
+{
+  "name": "main_priority_baselines",
+  "description": "Default scenario with baselines given priority order and the priority buffer.",
+  "seeds": 30,
+  "base": {
+    "priority_aware_baselines": true
+  },
+  "methods": "all"
+}

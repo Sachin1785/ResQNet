@@ -1,0 +1,17 @@
+{
+  "name": "ble_range",
+  "description": "Radio range in metres.",
+  "seeds": 20,
+  "base": {},
+  "methods": "all",
+  "sweep": {
+    "param": "ble_range",
+    "values": [
+      20,
+      30,
+      45,
+      60,
+      90
+    ]
+  }
+}

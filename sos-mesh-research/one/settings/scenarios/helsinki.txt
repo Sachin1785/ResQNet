@@ -1,0 +1,55 @@
+## Helsinki scenario: ONE's shipped Helsinki downtown map (sim/data/*.wkt), 12 h like the old v0 run.
+##   100 pedestrians + 10 vehicles (phones in cars) + 4 gateways, all with the same 60 m BLE-like radio.
+##   Gateways are phones with internet (cafes, shelters): they walk on the map like pedestrians but wait
+##   30-60 min at each destination, so they are mostly stationary and always on reachable map points.
+##   Bundles every 45-90 s (uniform) during the first 6 h, so every P0 can live its full LIFETIME_S.
+
+Scenario.name = helsinki
+Scenario.endTime = 43200
+MovementModel.worldSize = 4500, 3400
+MovementModel.rngSeed = [1; 2; 3; 4; 5; 6; 7; 8; 9; 10]
+ResQNet.nrofRuns = 10
+ResQNet.experiment = helsinki
+
+MapBasedMovement.nrofMapFiles = 4
+MapBasedMovement.mapFile1 = data/roads.wkt
+MapBasedMovement.mapFile2 = data/main_roads.wkt
+MapBasedMovement.mapFile3 = data/pedestrian_paths.wkt
+MapBasedMovement.mapFile4 = data/shops.wkt
+
+Scenario.nrofHostGroups = 3
+
+Group1.groupID = p
+Group1.nrofHosts = 100
+Group1.movementModel = ShortestPathMapBasedMovement
+Group1.okMaps = 1, 2, 3, 4
+Group1.speed = 0.5, 1.5
+Group1.waitTime = 0, 120
+Group1.bufferSize = 1000M
+Group1.nrofInterfaces = 1
+Group1.interface1 = resqnetBle
+
+Group2.groupID = v
+Group2.nrofHosts = 10
+Group2.movementModel = ShortestPathMapBasedMovement
+Group2.okMaps = 1
+Group2.speed = 2.7, 13.9
+Group2.waitTime = 0, 120
+Group2.bufferSize = 1000M
+Group2.nrofInterfaces = 1
+Group2.interface1 = resqnetBle
+
+Group3.groupID = gw
+Group3.nrofHosts = 4
+Group3.movementModel = ShortestPathMapBasedMovement
+Group3.okMaps = 1, 2, 3, 4
+Group3.speed = 0.5, 1.5
+Group3.waitTime = 1800, 3600
+Group3.bufferSize = 1000M
+Group3.nrofInterfaces = 1
+Group3.interface1 = resqnetBle
+
+# interval mode (nrofMessages = 0)
+Events1.nrofMessages = 0
+Events1.interval = 45, 90
+Events1.time = 0, 21600

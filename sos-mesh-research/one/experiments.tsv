@@ -1,0 +1,17 @@
+# ResQNet ONE experiments, read by run_batch.sh / run_batch.ps1.
+# Columns (whitespace separated):
+#   name        experiment name (output folder results/paper-mesh/one/<name>/, written to ResQNet.experiment)
+#   files       settings files after common.txt, relative to one/settings/, comma separated, no spaces
+#   protocols   files in one/settings/protocols/ (without .txt), comma separated; "all" = the 8 spec methods,
+#               "ablations" = resqnet plus the 8 resqnet_no_<switch> variants
+# Number of runs per protocol = the last ResQNet.nrofRuns found in common.txt + files.
+crosscheck          scenarios/crosscheck.txt                    all
+helsinki            scenarios/helsinki.txt                      all
+mumbai              scenarios/mumbai.txt                        all
+sweep_nodes         scenarios/crosscheck.txt,sweeps/nodes.txt    all
+sweep_range         scenarios/crosscheck.txt,sweeps/range.txt    all
+sweep_gateways      scenarios/crosscheck.txt,sweeps/gateways.txt all
+sweep_load          scenarios/crosscheck.txt,sweeps/load.txt     all
+sweep_buffer        scenarios/crosscheck.txt,sweeps/buffer.txt   all
+ablation_crosscheck scenarios/crosscheck.txt                    ablations
+ablation_helsinki   scenarios/helsinki.txt                      ablations

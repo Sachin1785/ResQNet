@@ -1,0 +1,70 @@
+## Crosscheck scenario: must match the Python simulator's crosscheck config (sim/mesh, experiment
+## "crosscheck"). Any change here must be mirrored there (see sos-mesh-research/README.md, "Crosscheck").
+##   120 nodes: 4 stationary gateways (host ids 0-3) at (500,500), (1500,500), (500,1500), (1500,1500),
+##   then 116 walkers (ids 4-119); 2000 x 2000 m; random waypoint, uniform start and destination, speed
+##   per leg U(0.5, 1.6) m/s, no pause; 60 m unit disc; 3600 s at 1 s ticks; 60 bundles at uniform integer
+##   times in [0, 1800) from uniformly random walkers, priority mix 0.5/0.3/0.2; bundle 1000 B at
+##   1000 B/s = 1 bundle per second per link; store 200 bundles; gateways powered, store nothing.
+
+Scenario.name = crosscheck
+Scenario.endTime = 3600
+MovementModel.worldSize = 2000, 2000
+MovementModel.rngSeed = [1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14; 15; 16; 17; 18; 19; 20]
+ResQNet.nrofRuns = 20
+ResQNet.experiment = crosscheck
+
+Scenario.nrofHostGroups = 5
+
+# gateways first so they get host ids 0-3 (GatewayAnycast.gatewayGroups = gw)
+Group1.groupID = gw
+Group1.nrofHosts = 1
+Group1.movementModel = StationaryMovement
+Group1.nodeLocation = 500, 500
+Group1.speed = 0, 0
+Group1.waitTime = 0, 0
+Group1.bufferSize = 1000M
+Group1.nrofInterfaces = 1
+Group1.interface1 = resqnetBle
+
+Group2.groupID = gw
+Group2.nrofHosts = 1
+Group2.movementModel = StationaryMovement
+Group2.nodeLocation = 1500, 500
+Group2.speed = 0, 0
+Group2.waitTime = 0, 0
+Group2.bufferSize = 1000M
+Group2.nrofInterfaces = 1
+Group2.interface1 = resqnetBle
+
+Group3.groupID = gw
+Group3.nrofHosts = 1
+Group3.movementModel = StationaryMovement
+Group3.nodeLocation = 500, 1500
+Group3.speed = 0, 0
+Group3.waitTime = 0, 0
+Group3.bufferSize = 1000M
+Group3.nrofInterfaces = 1
+Group3.interface1 = resqnetBle
+
+Group4.groupID = gw
+Group4.nrofHosts = 1
+Group4.movementModel = StationaryMovement
+Group4.nodeLocation = 1500, 1500
+Group4.speed = 0, 0
+Group4.waitTime = 0, 0
+Group4.bufferSize = 1000M
+Group4.nrofInterfaces = 1
+Group4.interface1 = resqnetBle
+
+# walkers
+Group5.groupID = n
+Group5.nrofHosts = 116
+Group5.movementModel = RandomWaypoint
+Group5.speed = 0.5, 1.6
+Group5.waitTime = 0, 0
+Group5.bufferSize = 1000M
+Group5.nrofInterfaces = 1
+Group5.interface1 = resqnetBle
+
+Events1.nrofMessages = 60
+Events1.time = 0, 1800

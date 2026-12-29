@@ -1,3 +1,5 @@
+# ORIGINAL v0 SCENARIO for SosMeshRouter.java (kept for reproducing reports/; not part of the v2 experiments,
+# which live in one/settings/ and are run with run_batch.sh / run_batch.ps1).
 # Default settings for the SosMeshRouter simulation
 #
 

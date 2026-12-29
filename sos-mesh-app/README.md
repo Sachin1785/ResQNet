@@ -35,9 +35,9 @@ settings/                    AppSettings (protocol, ablations, field trial, API 
 One contact (each phone acts as GATT client towards the other):
 1. The scanner sees the peer's advertisement (`[2, flags, battery%, gw_score*255, bundle_count, node_tag(3)]`).
 2. The contact loop picks one peer (gateways first, then higher gateway score, then stronger RSSI) that is not
-   cooling down and not `LOW_BATTERY`, connects, asks for MTU 517 and discovers the service.
+   cooling down and not `LOW_BATTERY` (a `LOW_BATTERY` phone without own bundles only contacts gateways), connects, asks for MTU 517 and discovers the service.
 3. It reads HELLO and ACKS, merges the delivered ids (anti-packets), updates the gateway score with the
-   peer's pre-contact score, and asks `ForwardingEngine.plan` what to send (neighbour count and contact
+   peer's pre-contact score (once per radio contact, not again in later sessions of the same contact), and asks `ForwardingEngine.plan` what to send (neighbour count and contact
    duration come from the scanner; one `decided` set per radio contact so each bundle is drawn once).
 4. Each `Transfer` is written to BUNDLE (`Wire.chunk`; a message that fits one write has no header,
    larger ones carry the 4-byte `[seq, total]` header). The response to the last write is 0 (stored)
@@ -142,16 +142,20 @@ as gateways, even when online.
    Use a test backend: P0 test bundles become incidents.
 5. Move through the scenario (static grid, walking lines, a gateway walking in). Keep the app open or the
    notification visible.
-6. Export logs (share sheet) from every phone; analyse with `sim/mesh/scripts/analyze_field_logs.py`.
+6. Export logs (share sheet) from every phone; analyse with `python -m sim.mesh.analyze_field_logs <folder>`
+   (`sim/mesh/analyze_field_logs.py`).
 
 Field log: `files/fieldlogs/<session>_<nodeTag>.csv`, columns
 `ts_ms,node,event,peer,msg_id,priority,bytes,rssi,battery,protocol,detail` (mesh-core `FieldLog`). Events:
 `created, contact_start, contact_end` (radio contact from the scanner, `contact_s` in detail), `hello` (one per
 GATT session; a failed session is a `hello` row with an empty `bytes` column and `error=...` in detail),
 `sent` (detail: `result=stored|refused`, `copies`, `kept`, `custody`, `to_gateway`, `ms`, `kbps`, `mtu`),
-`received`, `rejected` (detail = drop reason), `evicted`, `expired`, `uploaded`, `server_ack` (status),
-`ack_merged` (`dropped`, `offered`), `battery` (every 60 s, with `awake`, `neighbours`, `carried`).
-`peer` is the peer's node id once a HELLO from it was read, otherwise `tag:<node_tag>`.
+`received`, `rejected` (detail `reason=<drop reason>`), `evicted`, `expired`, `uploaded`, `server_ack` (status),
+`ack_merged` (`dropped`, `offered`), `battery` (every 60 s, with `awake`, `neighbours`, `carried`, and
+`session=<label>` unless the label is the default `trial`).
+`peer` is the peer's node id once a HELLO from it was read, otherwise `tag:<node_tag>`; `contact_end` repeats the
+label its `contact_start` used. The first contact with a peer is therefore logged as `tag:<node_tag>` on this
+phone: the analyser can map tags to node ids (node_tag = first 3 bytes of SHA-256(node id)).
 
 ## Deviations from SOS_MESH_PROTOCOL_V2
 

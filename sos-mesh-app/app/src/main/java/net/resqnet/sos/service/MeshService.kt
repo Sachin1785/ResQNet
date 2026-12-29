@@ -71,6 +71,8 @@ class MeshService : Service() {
     private val devices = ConcurrentHashMap<String, BluetoothDevice>() // node tag -> latest device handle
     private val tagToNode = ConcurrentHashMap<String, String>() // node tag -> node id learned from HELLO
     private val decidedByContact = ConcurrentHashMap<String, MutableSet<String>>() // "tag@firstSeen" -> plan() decided set
+    private val scoredContacts: MutableSet<String> = ConcurrentHashMap.newKeySet() // contacts whose 4.1 score update is done
+    private val contactLabels = ConcurrentHashMap<String, String>() // "tag@firstSeen" -> peer label logged at contact_start
     private val inbound = ConcurrentHashMap<String, Int>() // client address -> bundles received this connection
     private val forceUpload = AtomicBoolean(false)
 
@@ -313,8 +315,10 @@ class MeshService : Service() {
         val seen = neighbours.onSeen(tag, device.address, rssi, adv, now)
         devices[tag] = device
         if (seen.contactStarted) {
+            // contact_end must name the peer the same way, or the analyser cannot pair start and end.
+            val label = peerLabel(tag).also { contactLabels[contactKey(seen.neighbour)] = it }
             graph.fieldLog.log(
-                FieldEvent.CONTACT_START, peer = peerLabel(tag), rssi = rssi,
+                FieldEvent.CONTACT_START, peer = label, rssi = rssi,
                 detail = FieldLogText.detail(
                     "tag" to tag, "gateway" to adv.isGateway, "low_battery" to adv.lowBattery,
                     "peer_battery_pct" to adv.batteryPct, "peer_bundles" to adv.bundleCount,
@@ -334,8 +338,10 @@ class MeshService : Service() {
     private fun endContact(n: Neighbour, now: Long, reason: String) {
         devices.remove(n.tag)
         decidedByContact.remove(contactKey(n))
+        scoredContacts.remove(contactKey(n))
+        val label = contactLabels.remove(contactKey(n)) ?: peerLabel(n.tag)
         graph.fieldLog.log(
-            FieldEvent.CONTACT_END, peer = peerLabel(n.tag), rssi = n.rssi,
+            FieldEvent.CONTACT_END, peer = label, rssi = n.rssi,
             detail = FieldLogText.detail("contact_s" to (n.lastSeenMs - n.firstSeenMs) / 1000, "tag" to n.tag, "reason" to reason),
         )
     }
@@ -356,11 +362,12 @@ class MeshService : Service() {
             if (store.count() == 0) continue // nothing we could send
             val cfg = graph.settings.protocolConfig()
             val selfLow = node.lowBattery(cfg)
-            if (selfLow && store.carriedOwnCount() == 0) continue // LOW_BATTERY: only own bundles (4.3)
+            // LOW_BATTERY sends only its own bundles to relays (4.3), but hands everything to a gateway (10.1).
+            val gatewaysOnly = selfLow && store.carriedOwnCount() == 0
             val now = System.currentTimeMillis()
             val candidate = neighbours.active(now)
                 .filter { devices.containsKey(it.tag) && cooldown.canConnect(it.tag, now) }
-                .filter { it.advert.isGateway || !it.advert.lowBattery } // a LOW_BATTERY peer gets nothing (4.3)
+                .filter { it.advert.isGateway || (!gatewaysOnly && !it.advert.lowBattery) } // a LOW_BATTERY peer gets nothing (4.3)
                 .sortedWith(
                     compareByDescending<Neighbour> { it.advert.isGateway }
                         .thenByDescending { it.advert.gwScore }
@@ -385,6 +392,7 @@ class MeshService : Service() {
                 withContext(Dispatchers.IO) {
                     session.open()
                     val now = System.currentTimeMillis()
+                    val key = contactKey(neighbours.get(n.tag) ?: n)
                     val ctx = ContactContext(
                         peerTag = n.tag,
                         rssi = neighbours.get(n.tag)?.rssi ?: n.rssi,
@@ -392,11 +400,10 @@ class MeshService : Service() {
                         contactSeconds = neighbours.contactSeconds(n.tag, now),
                         deadlineMs = now + CONTACT_BUDGET_MS,
                         mtu = session.mtu,
+                        updateScore = key !in scoredContacts, // 4.1: once per radio contact, not per GATT session
                     )
-                    val decided = decidedByContact.getOrPut(contactKey(neighbours.get(n.tag) ?: n)) {
-                        ConcurrentHashMap.newKeySet()
-                    }
-                    graph.node.runClientContact(session, ctx, decided)
+                    val decided = decidedByContact.getOrPut(key) { ConcurrentHashMap.newKeySet() }
+                    graph.node.runClientContact(session, ctx, decided).also { if (it.scoreUpdated) scoredContacts += key }
                 }
             }
             if (outcome == null) {
@@ -540,7 +547,7 @@ class MeshService : Service() {
             val cfg = graph.settings.protocolConfig()
             graph.updateStatus {
                 it.copy(
-                    serviceRunning = true,
+                    serviceRunning = running, // false once onDestroy started, so a late tick cannot undo it
                     bluetoothOn = radio.isEnabled(),
                     permissionsOk = BlePermissions.hasRequired(this),
                     advertisingOk = radio.advertising || !awake,
@@ -574,6 +581,9 @@ class MeshService : Service() {
                     graph.fieldLog.log(
                         FieldEvent.BATTERY,
                         detail = FieldLogText.detail(
+                            // analyze_field_logs.py groups rows by session=; the default label is left out so
+                            // separate trials that kept it are still split by time gaps.
+                            "session" to graph.fieldLog.session.takeIf { it != "trial" },
                             "awake" to awake, "neighbours" to neighbours.activeCount(System.currentTimeMillis()),
                             "carried" to graph.store.count(), "gateway" to graph.node.isGateway,
                         ),

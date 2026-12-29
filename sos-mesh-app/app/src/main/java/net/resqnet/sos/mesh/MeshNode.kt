@@ -134,7 +134,7 @@ class MeshNode(
         val b = try {
             Wire.decodeBundle(bytes)
         } catch (e: WireFormatException) {
-            log.log(FieldEvent.REJECTED, peer = peerLabel, bytes = bytes.size, rssi = rssi, detail = "bad_format")
+            log.log(FieldEvent.REJECTED, peer = peerLabel, bytes = bytes.size, rssi = rssi, detail = FieldLogText.detail("reason" to "bad_format"))
             return false
         }
         val prios = prioritySnapshot(cfg)
@@ -203,6 +203,7 @@ class MeshNode(
         var refused = 0
         var bytes = 0L
         var planned = 0
+        var scoreUpdated = false
         var error: String? = null
         try {
             if (cfg.acks) {
@@ -218,7 +219,10 @@ class MeshNode(
                 }
             }
 
-            score.onContact(peer.isGateway, peer.gwScore, nowS)
+            if (ctx.updateScore) { // once per radio contact; re-plan sessions of the same contact skip it
+                score.onContact(peer.isGateway, peer.gwScore, nowS)
+                scoreUpdated = true
+            }
 
             val transfers = engine.plan(
                 mine.copy(gwScore = score.value(nowS)), peer, store,
@@ -261,7 +265,7 @@ class MeshNode(
             ctx.peerTag, peer.nodeId, sent = sent, received = 0,
             result = error?.let { "error: $it" } ?: "sent $sent/$planned", nowMs = clockMs(),
         )
-        return ContactOutcome(peer.nodeId, peer.isGateway, sent, refused, planned, bytes, merged, error)
+        return ContactOutcome(peer.nodeId, peer.isGateway, sent, refused, planned, bytes, merged, error, scoreUpdated)
     }
 
     // ---- housekeeping -----------------------------------------------------------------------------
@@ -296,7 +300,7 @@ class MeshNode(
         if (!a.accept) {
             log.log(
                 FieldEvent.REJECTED, peer = peer, msgId = b.msgId, priority = b.priority, bytes = bytes, rssi = rssi,
-                detail = a.dropReason?.csv ?: "rejected",
+                detail = FieldLogText.detail("reason" to (a.dropReason?.csv ?: "rejected")), // analyser reads reason=
             )
         }
     }

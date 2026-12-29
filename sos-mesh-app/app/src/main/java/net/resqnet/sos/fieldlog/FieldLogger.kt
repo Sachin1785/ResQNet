@@ -11,6 +11,7 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
 /**
@@ -77,7 +78,7 @@ class FieldLogger(
     /** Blocks until queued rows are on disk (call before exporting). */
     fun flush() {
         try {
-            executor.submit { writer?.flush() }.get()
+            executor.submit(Callable { writer?.flush() }).get() // explicit Callable: submit(Runnable) / submit(Callable) overloads
         } catch (e: Exception) {
             Log.w(TAG, "flush failed", e)
         }

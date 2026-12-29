@@ -21,6 +21,8 @@ data class ContactContext(
     val contactSeconds: Int,
     val deadlineMs: Long,
     val mtu: Int = 23,
+    /** Run the 4.1 score update in this session (false for later GATT sessions of the same radio contact). */
+    val updateScore: Boolean = true,
 )
 
 data class ContactOutcome(
@@ -32,6 +34,8 @@ data class ContactOutcome(
     val bytes: Long,
     val acksMerged: Int,
     val error: String? = null,
+    /** The gateway score was updated from this peer's Hello (4.2 step 3). */
+    val scoreUpdated: Boolean = false,
 ) {
     val success: Boolean get() = error == null
 }

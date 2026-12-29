@@ -31,7 +31,7 @@ are built on one shared base class, `GatewayAnycastRouter`, and differ only in t
 | `direct` | `AnycastDirectDeliveryRouter` | never (origin hands to a gateway only) |
 | `gossip_v1` | `GossipV1Router` | v1 rules: priority TTL/probability redrawn every tick, density (P0 too) and battery factors, P2 burst |
 | `resqnet` | `ResQNetGossipRouter` | spec 4.1-4.7: roles, burst rule, copy budget (spray and focus), probability, priority buffer |
-| `resqnet_no_<switch>` | `ResQNetGossipRouter` | one ablation switch of spec 6.1 off |
+| `resqnet_no_<switch>` | `ResQNetGossipRouter` | one ablation switch of spec 6.1 off (reported as method `resqnet-no_<switch>`) |
 
 Shared by all of them (`GatewayAnycastRouter`):
 
@@ -160,15 +160,19 @@ the seed and sweep value. The per-run `override.txt` sets `Scenario.name`, `Repo
 | `crosscheck` | scenarios/crosscheck.txt | 8 methods | 20 (seeds 1-20) |
 | `helsinki` | scenarios/helsinki.txt | 8 methods | 10 |
 | `mumbai` | scenarios/mumbai.txt | 8 methods | 10 |
-| `sweep_nodes` | + sweeps/nodes.txt: n_nodes 60, 120, 240, 480 | 8 methods | 40 |
-| `sweep_range` | + sweeps/range.txt: 30, 60, 100, 150 m | 8 methods | 40 |
-| `sweep_gateways` | + sweeps/gateways.txt: 1, 2, 4, 8 gateways | 8 methods | 40 |
-| `sweep_load` | + sweeps/load.txt: 30, 60, 120, 240 bundles | 8 methods | 40 |
-| `sweep_buffer` | + sweeps/buffer.txt: 10, 20, 40, 80, 200 bundles (240 bundles load) | 8 methods | 50 |
+| `sweep_nodes` | + sweeps/nodes.txt: n_nodes 60, 120, 240, 360, 480 | 8 methods | 50 |
+| `sweep_range` | + sweeps/range.txt: 20, 30, 45, 60, 90 m | 8 methods | 50 |
+| `sweep_gateways` | + sweeps/gateways.txt: 1, 2, 4, 8, 16 gateways | 8 methods | 50 |
+| `sweep_load` | + sweeps/load.txt: 30, 60, 120, 240, 480 bundles | 8 methods | 50 |
+| `sweep_buffer` | + sweeps/buffer.txt: 10, 20, 50, 100, 200 bundles (240 bundles load) | 8 methods | 50 |
 | `ablation_crosscheck` | scenarios/crosscheck.txt | resqnet + 8 ablations | 20 |
 | `ablation_helsinki` | scenarios/helsinki.txt | resqnet + 8 ablations | 10 |
 
 Sweeps run on the crosscheck world. Run index r uses sweep value index r // 10 and seed (r mod 10) + 1.
+The sweep values and the reported ablation method names (`resqnet-no_<switch>`; the settings files keep
+the `resqnet_no_<switch>.txt` names) are the same as the Python simulator's, so the two can be plotted
+together. The Python sweeps start from the simulator's default world, so compare trends, not absolute
+values. In the gateway sweep ONE keeps 116 walkers, so the total node count grows with the gateway count.
 To change the number of seeds, run `python sos-mesh-research/one/gen_settings.py --seeds N` (sweeps) and
 edit the `MovementModel.rngSeed` array and `ResQNet.nrofRuns` in the scenario files.
 
